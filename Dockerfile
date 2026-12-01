@@ -64,7 +64,7 @@ ENV DB_ENGINE=sqlite
 
 RUN apt-get update && apt-get install --no-install-recommends -y \
     ca-certificates curl nginx ffmpeg jq iproute2 procps \
-    libpcre2-8-0 libxml2 libxslt1.1 zlib1g libjpeg-turbo8 tzdata \
+    libpcre2-8-0 libxslt1.1 zlib1g libjpeg-turbo8 tzdata \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN rm -f /etc/localtime && cp -a /usr/share/zoneinfo/Etc/UTC /etc/localtime
