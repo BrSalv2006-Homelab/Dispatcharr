@@ -17,7 +17,6 @@ dependencies = [
     "pillow",
     "drf-spectacular>=0.30.0",
     "streamlink",
-    "yt-dlp",
     "gevent==26.9.0",
     "daphne",
     "uwsgi",

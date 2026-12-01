@@ -3,39 +3,12 @@ import threading
 import time
 from collections import namedtuple
 
-from django.db import connection
-from django.db.utils import OperationalError
+from django.db.models import Max
 
 from core.models import EPG_DAYS_LIMIT, CoreSettings
 from core.utils import ensure_custom_properties_dict
 
 logger = logging.getLogger(__name__)
-
-# SQLSTATE of a deadlock victim. Matching the code instead of the message keeps
-# this working when the server runs with a non-English lc_messages.
-_DEADLOCK_SQLSTATE = "40P01"
-
-
-def _is_deadlock_error(exc):
-    return getattr(exc.__cause__, "sqlstate", None) == _DEADLOCK_SQLSTATE
-
-
-def retry_on_deadlock(fn, *, attempts=3, base_delay=0.02):
-    """Retry ``fn`` when PostgreSQL reports a deadlock (SQLSTATE 40P01).
-
-    Only safe in autocommit: a deadlock aborts any open transaction, so an
-    outer ``atomic`` block cannot recover by calling ``fn`` again.
-    """
-    for attempt in range(attempts):
-        try:
-            return fn()
-        except OperationalError as exc:
-            if not _is_deadlock_error(exc) or attempt + 1 >= attempts:
-                raise
-            logger.warning(
-                "Deadlock detected, retrying (%s/%s)", attempt + 1, attempts
-            )
-            time.sleep(base_delay * (2**attempt))
 
 # Bound memory/DB work per chunk for large libraries (20k+ channels).
 EPG_LOGO_APPLY_BATCH_SIZE = 500
@@ -164,83 +137,51 @@ def get_channel_catchup_streams(channel):
     )
 
 
-# Shared by the id-list and account entry points. Writes only rows whose flags
-# changed, locking them in id order. FOR NO KEY UPDATE serializes those writes
-# without blocking ChannelStream foreign-key inserts on the same channel.
-_CATCHUP_ROLLUP_SQL = """
-    WITH scope AS (
-        {scope}
-    ),
-    active AS (
-        SELECT cs.channel_id, MAX(s.catchup_days) AS max_days
-        FROM dispatcharr_channels_channelstream cs
-        JOIN dispatcharr_channels_stream s ON s.id = cs.stream_id
-        JOIN m3u_m3uaccount a ON a.id = s.m3u_account_id
-        WHERE s.is_catchup
-          AND a.is_active
-          AND cs.channel_id IN (SELECT id FROM scope)
-        GROUP BY cs.channel_id
-    ),
-    changed AS (
-        SELECT c.id,
-               (active.channel_id IS NOT NULL) AS is_catchup,
-               COALESCE(active.max_days, 0) AS catchup_days
-        FROM dispatcharr_channels_channel c
-        LEFT JOIN active ON active.channel_id = c.id
-        WHERE c.id IN (SELECT id FROM scope)
-          AND (c.is_catchup IS DISTINCT FROM (active.channel_id IS NOT NULL)
-               OR c.catchup_days IS DISTINCT FROM COALESCE(active.max_days, 0))
-        ORDER BY c.id
-        FOR NO KEY UPDATE OF c
+def _rollup_catchup_orm(channel_ids):
+    """Roll up is_catchup / catchup_days for the given channel IDs."""
+    if not channel_ids:
+        return
+    from .models import Channel, ChannelStream
+
+    active_max = dict(
+        ChannelStream.objects.filter(
+            channel_id__in=channel_ids,
+            stream__is_catchup=True,
+            stream__m3u_account__is_active=True,
+        )
+        .values_list("channel_id")
+        .annotate(max_days=Max("stream__catchup_days"))
     )
-    UPDATE dispatcharr_channels_channel c
-    SET is_catchup = changed.is_catchup,
-        catchup_days = changed.catchup_days
-    FROM changed
-    WHERE c.id = changed.id
-"""
-
-_CATCHUP_SCOPE_CHANNEL_IDS = "SELECT unnest(%s::bigint[]) AS id"
-_CATCHUP_SCOPE_ACCOUNT = """
-        SELECT DISTINCT cs.channel_id AS id
-        FROM dispatcharr_channels_channelstream cs
-        JOIN dispatcharr_channels_stream s ON s.id = cs.stream_id
-        WHERE s.m3u_account_id = %s
-"""
-
-
-def _run_catchup_rollup(scope_sql, params):
-    sql = _CATCHUP_ROLLUP_SQL.format(scope=scope_sql)
-
-    def _execute():
-        with connection.cursor() as cur:
-            cur.execute(sql, params)
-
-    if connection.in_atomic_block:
-        # Caller's transaction is already aborted on deadlock; cannot retry here.
-        _execute()
-    else:
-        retry_on_deadlock(_execute)
+    changed = []
+    for ch in Channel.objects.filter(id__in=channel_ids).only(
+        "id", "is_catchup", "catchup_days"
+    ):
+        want_catchup = ch.id in active_max
+        want_days = active_max.get(ch.id) or 0
+        if ch.is_catchup != want_catchup or ch.catchup_days != want_days:
+            ch.is_catchup = want_catchup
+            ch.catchup_days = want_days
+            changed.append(ch)
+    if changed:
+        Channel.objects.bulk_update(changed, ["is_catchup", "catchup_days"], batch_size=500)
 
 
 def rollup_catchup_for_channels(channel_ids):
-    """Set ``is_catchup`` / ``catchup_days`` from active catch-up streams.
-
-    Channels with no active catch-up stream are reset. Used by the
-    ChannelStream signal and by bulk paths that skip ``post_save``.
-    """
+    """Set ``is_catchup`` / ``catchup_days`` from active catch-up streams."""
     ids = list({cid for cid in channel_ids if cid is not None})
-    if ids:
-        _run_catchup_rollup(_CATCHUP_SCOPE_CHANNEL_IDS, [ids])
+    _rollup_catchup_orm(ids)
 
 
 def rollup_catchup_for_account(account_id):
-    """Roll up catch-up flags for every channel linked to an M3U account.
+    """Roll up catch-up flags for every channel linked to an M3U account."""
+    from .models import ChannelStream
 
-    Also corrects stale flags after catch-up streams are removed or the account
-    is deactivated. Channels with no stream from *account_id* are not touched.
-    """
-    _run_catchup_rollup(_CATCHUP_SCOPE_ACCOUNT, [account_id])
+    ids = list(
+        ChannelStream.objects.filter(stream__m3u_account_id=account_id)
+        .values_list("channel_id", flat=True)
+        .distinct()
+    )
+    _rollup_catchup_orm(ids)
 
 
 def increment_stream_count(account):

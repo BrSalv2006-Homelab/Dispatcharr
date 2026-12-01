@@ -38,7 +38,7 @@ cleanup() {
     _shutdown_timeout=8
     _shutdown_elapsed=0
     while [ "$_shutdown_elapsed" -lt "$_shutdown_timeout" ]; do
-        pgrep -f "uwsgi|celery|daphne|redis-server|postgres" >/dev/null 2>&1 || break
+        pgrep -f "uwsgi|celery|daphne|redis-server" >/dev/null 2>&1 || break
         sleep 1
         _shutdown_elapsed=$((_shutdown_elapsed + 1))
     done
@@ -48,11 +48,6 @@ cleanup() {
     pkill -KILL -f "celery" 2>/dev/null || true
     pkill -KILL -f "daphne" 2>/dev/null || true
     pkill -KILL -f "redis-server" 2>/dev/null || true
-    # Use pg_ctl immediate stop rather than SIGKILL. Avoids data corruption
-    # while still forcing a fast exit (crash recovery runs on next startup)
-    if pgrep -f "postgres" >/dev/null 2>&1; then
-        su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} stop -m immediate" 2>/dev/null || true
-    fi
 
     if [ ${#pids[@]} -gt 0 ]; then
         wait "${pids[@]}" 2>/dev/null || true
@@ -99,7 +94,7 @@ configure_uwsgi_workers() {
 }
 
 configure_celery_autoscale_workers() {
-    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-2}"
+    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-1}"
     CELERY_MIN_WORKERS="${CELERY_MIN_WORKERS:-1}"
     validate_worker_count "CELERY_MAX_WORKERS" "$CELERY_MAX_WORKERS"
     validate_worker_count "CELERY_MIN_WORKERS" "$CELERY_MIN_WORKERS"
@@ -116,32 +111,9 @@ log_line() {
     echo "$(date '+%Y-%m-%d %H:%M:%S,000 %z') $1 entrypoint $2"
 }
 
-# Set PostgreSQL environment variables
-export POSTGRES_DB=${POSTGRES_DB:-dispatcharr}
 export POSTGRES_USER=${POSTGRES_USER:-dispatch}
-# AIO mode: default to 'secret' for internal DB.
-# Modular mode + TLS: no default — cert-only auth (mTLS) uses no password.
-# Modular mode + no TLS: preserve 'secret' default for backward compatibility.
-if [[ "${DISPATCHARR_ENV:-}" == "modular" && "${POSTGRES_SSL:-}" == "true" ]]; then
-    export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
-else
-    export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-secret}"
-fi
-export DB_ENGINE="${DB_ENGINE:-sqlite}"
-export DISPATCHARR_ENV=${DISPATCHARR_ENV:-aio}
-if [[ "$DISPATCHARR_ENV" == "aio" ]]; then
-    # Use Unix socket for loopback values (unset, localhost, 127.0.0.1)
-    if [[ -z "$POSTGRES_HOST" || "$POSTGRES_HOST" == "localhost" || "$POSTGRES_HOST" == "127.0.0.1" ]]; then
-        export POSTGRES_HOST=/var/run/postgresql
-    fi
-else
-    export POSTGRES_HOST=${POSTGRES_HOST:-localhost}
-fi
-export POSTGRES_PORT=${POSTGRES_PORT:-5432}
-if [ "$DB_ENGINE" != "sqlite" ] && [ -d /usr/lib/postgresql ]; then
-    export PG_VERSION=$(ls /usr/lib/postgresql/ | sort -V | tail -n 1)
-    export PG_BINDIR="/usr/lib/postgresql/${PG_VERSION}/bin"
-fi
+export DB_ENGINE="sqlite"
+export DISPATCHARR_ENV="aio"
 export REDIS_HOST=${REDIS_HOST:-localhost}
 export REDIS_PORT=${REDIS_PORT:-6379}
 export REDIS_DB=${REDIS_DB:-0}
@@ -180,11 +152,7 @@ CELERY_NICE_ABSOLUTE=${CELERY_NICE_LEVEL:-5}
 export CELERY_NICE_LEVEL=$((CELERY_NICE_ABSOLUTE - UWSGI_NICE_LEVEL))
 
 # Worker count configuration (override to tune memory vs throughput; range: 1-20)
-if [ "$DISPATCHARR_DEBUG" = "true" ]; then
-    configure_uwsgi_workers 1
-else
-    configure_uwsgi_workers 2
-fi
+configure_uwsgi_workers 1
 configure_celery_autoscale_workers
 
 # Set LIBVA_DRIVER_NAME if user has specified it
@@ -319,129 +287,20 @@ exec 3>&1
 exec > >({ supervise_log_collector \
     "$POSTGRES_USER" "$VIRTUAL_ENV/bin/python" "$LOG_FILE_DIR"; } >&3 2>&3) 2>&1
 
-if [ "$DB_ENGINE" != "sqlite" ]; then
-    # Fix TLS client key permissions/ownership BEFORE any external PG connections.
-    FIXED_KEY_PATH="/data/.pg-client.key"
-    . /app/docker/init/00-fix-pg-ssl-key.sh
-    if [ "${POSTGRES_SSL_KEY:-}" = "$FIXED_KEY_PATH" ]; then
-        sed -i "/^POSTGRES_SSL_KEY=/d" /etc/environment
-        echo "POSTGRES_SSL_KEY='$FIXED_KEY_PATH'" >> /etc/environment
-        sed -i "s|export POSTGRES_SSL_KEY=.*|export POSTGRES_SSL_KEY='$FIXED_KEY_PATH'|" /etc/profile.d/dispatcharr.sh
-    fi
-
-    setup_pg_ssl_env
-
-    echo "Setting up PostgreSQL..."
-    . /app/docker/init/02-postgres.sh
-fi
-
 echo "Starting init process..."
 . /app/docker/init/03-init-dispatcharr.sh
 
-if [ "$DB_ENGINE" != "sqlite" ]; then
-    if [[ "$DISPATCHARR_ENV" != "modular" ]]; then
-        echo "Starting Postgres..."
-        prepare_pg_socket_dir
-        su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} start -w -t 300 -o '-c port=${POSTGRES_PORT}'"
-        until su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_isready -h ${POSTGRES_HOST} -p ${POSTGRES_PORT} -U ${POSTGRES_USER} -d template1" >/dev/null 2>&1; do
-            echo_with_timestamp "Waiting for PostgreSQL to be ready..."
-            sleep 1
-        done
-        postgres_pid=$(su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} status" | sed -n 's/.*PID: \([0-9]\+\).*/\1/p')
-        echo "✅ Postgres started with PID $postgres_pid"
-        if [ -n "$postgres_pid" ]; then pids+=("$postgres_pid"); pid_names[$postgres_pid]="postgres"; fi
+echo "🚀 Starting nginx..."
+nginx
+nginx_pid=$(pgrep nginx | sort | head -n1)
+echo "✅ nginx started with PID $nginx_pid"
+if [ -n "$nginx_pid" ]; then pids+=("$nginx_pid"); pid_names[$nginx_pid]="nginx"; fi
 
-        promote_app_role
-        ensure_app_database
-    else
-        echo "🔗 Modular mode: Using external PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}"
-        echo_with_timestamp "Waiting for external PostgreSQL to be ready..."
-        until $PG_BINDIR/pg_isready -h "${POSTGRES_HOST}" -p "${POSTGRES_PORT}" -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -q >/dev/null 2>&1; do
-            echo_with_timestamp "Waiting for PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}..."
-            sleep 1
-        done
-        echo "✅ External PostgreSQL is ready"
-
-        check_external_postgres_version || exit 1
-    fi
-fi
-
-# Wait for Redis to be ready and flush stale state.
-# In modular mode Redis is external — call wait_for_redis.py here
-# because uWSGI's exec-pre runs under 'su -' which strips env vars
-# (DISPATCHARR_ENV, REDIS_HOST, etc.).
-# In AIO mode Redis is started by uWSGI (attach-daemon), so the
-# exec-pre in uwsgi.ini handles the wait + flush there instead.
-if [[ "$DISPATCHARR_ENV" == "modular" ]]; then
-    echo "🔗 Modular mode: Using external Redis at ${REDIS_HOST}:${REDIS_PORT}"
-    echo_with_timestamp "Waiting for Redis to be ready..."
-    python3 /app/scripts/wait_for_redis.py
-    echo "✅ Redis is ready"
-fi
-
-# Ensure database encoding is UTF8 (handles both internal and external PostgreSQL)
-if [ "$DB_ENGINE" != "sqlite" ]; then
-    ensure_utf8_encoding
-fi
-
-if [[ "$DISPATCHARR_ENV" = "dev" ]]; then
-    . /app/docker/init/99-init-dev.sh
-    echo "Starting frontend dev environment"
-    su - "$POSTGRES_USER" -c "cd /app/frontend && npm run dev &"
-    npm_pid=$(pgrep vite | sort | head -n1)
-    echo "✅ vite started with PID $npm_pid"
-    if [ -n "$npm_pid" ]; then pids+=("$npm_pid"); pid_names[$npm_pid]="vite"; fi
-else
-    echo "🚀 Starting nginx..."
-    nginx
-    nginx_pid=$(pgrep nginx | sort | head -n1)
-    echo "✅ nginx started with PID $nginx_pid"
-    if [ -n "$nginx_pid" ]; then pids+=("$nginx_pid"); pid_names[$nginx_pid]="nginx"; fi
-fi
-
-
-# --- NumPy version switching for legacy hardware ---
-if [ "$USE_LEGACY_NUMPY" = "true" ] && ls /opt/numpy-*.whl >/dev/null 2>&1; then
-    # Check if NumPy was compiled with baseline support
-    if "$VIRTUAL_ENV/bin/python" -c "import numpy; numpy.show_config()" 2>&1 | grep -qi "baseline" || [ $? -ne 0 ]; then
-        echo_with_timestamp "🔧 Switching to legacy NumPy (no CPU baseline)..."
-        uv pip install --python "$VIRTUAL_ENV/bin/python" --no-cache --force-reinstall --no-deps /opt/numpy-*.whl
-        echo_with_timestamp "✅ Legacy NumPy installed"
-    else
-        echo_with_timestamp "✅ Legacy NumPy (no baseline) already installed, skipping reinstallation"
-    fi
-fi
-
-# Run Django commands as non-root user to prevent permission issues.
-# AIO has no Redis while migrate runs (uWSGI starts it later), and a fresh
-# install's data migrations read settings through the cache. Skip the cache
-# there so boot does not log a connection-refused warning; the Postgres read
-# is the same either way. Modular has a live shared Redis, so it keeps the
-# normal cache path.
-migrate_env=""
-if [[ "$DISPATCHARR_ENV" != "modular" ]]; then
-    migrate_env="DISPATCHARR_SKIP_REDIS_CACHE=1 "
-fi
-su - "$POSTGRES_USER" -c "cd /app && ${migrate_env}python manage.py migrate --noinput"
+su - "$POSTGRES_USER" -c "cd /app && DISPATCHARR_SKIP_REDIS_CACHE=1 python manage.py migrate --noinput"
 su - "$POSTGRES_USER" -c "cd /app && python manage.py collectstatic --noinput"
 
-# Select proper uwsgi config based on environment
-if [ "$DISPATCHARR_ENV" = "dev" ] && [ "$DISPATCHARR_DEBUG" != "true" ]; then
-    echo "🚀 Starting uwsgi in dev mode..."
-    uwsgi_file="/app/docker/uwsgi.dev.ini"
-elif [ "$DISPATCHARR_DEBUG" = "true" ]; then
-    echo "🚀 Starting uwsgi in debug mode..."
-    uwsgi_file="/app/docker/uwsgi.debug.ini"
-elif [ "$DISPATCHARR_ENV" = "modular" ]; then
-    echo "🚀 Starting uwsgi in modular mode..."
-    uwsgi_file="/app/docker/uwsgi.modular.ini"
-else
-    echo "🚀 Starting uwsgi in production mode..."
-    uwsgi_file="/app/docker/uwsgi.ini"
-fi
-
-# Set base uwsgi args
-uwsgi_args="--ini $uwsgi_file"
+echo "🚀 Starting uwsgi in production mode..."
+uwsgi_args="--ini /app/docker/uwsgi.ini"
 
 # Conditionally disable logging if not in debug mode
 if [ "$DISPATCHARR_DEBUG" != "true" ]; then
@@ -454,16 +313,6 @@ DISPATCHARR_NOFILE="${DISPATCHARR_NOFILE:-65536}"
 nice -n "$UWSGI_NICE_LEVEL" su - "$POSTGRES_USER" -c "ulimit -n $DISPATCHARR_NOFILE 2>/dev/null || true; cd /app && exec $VIRTUAL_ENV/bin/uwsgi $uwsgi_args" & uwsgi_pid=$!
 echo "✅ uwsgi started with PID $uwsgi_pid (nice $UWSGI_NICE_LEVEL, nofile $DISPATCHARR_NOFILE)"
 pids+=("$uwsgi_pid"); pid_names[$uwsgi_pid]="uwsgi"
-
-# Wait for services to fully initialize before checking hardware
-echo "⏳ Waiting for services to fully initialize before hardware check..."
-sleep 5
-
-# Run hardware check only when requested
-if [ -f /app/docker/init/04-check-hwaccel.sh ] && [ "${CHECK_HWACCEL:-false}" = "true" ]; then
-    echo "🔍 Running hardware acceleration check..."
-    . /app/docker/init/04-check-hwaccel.sh
-fi
 
 # Wait for at least one process to exit and log the process that exited first
 if [ ${#pids[@]} -gt 0 ]; then

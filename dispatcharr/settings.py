@@ -277,82 +277,21 @@ CACHES = {
     }
 }
 
-# PostgreSQL TLS configuration (defined before DATABASES for module-level access)
-POSTGRES_SSL = os.environ.get("POSTGRES_SSL", "false").lower() == "true"
-POSTGRES_SSL_MODE = os.environ.get("POSTGRES_SSL_MODE", "verify-full")
-POSTGRES_SSL_CA_CERT = os.environ.get("POSTGRES_SSL_CA_CERT", "")
-POSTGRES_SSL_CERT = os.environ.get("POSTGRES_SSL_CERT", "")
-POSTGRES_SSL_KEY = os.environ.get("POSTGRES_SSL_KEY", "")
-
-if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": "/data/dispatcharr.db",
-            "OPTIONS": {
-                "timeout": 30,
-                "init_command": (
-                    "PRAGMA journal_mode=WAL;"
-                    "PRAGMA synchronous=NORMAL;"
-                    "PRAGMA foreign_keys=ON;"
-                    "PRAGMA cache_size=-16000;"
-                ),
-            },
-        }
-    }
-else:
-    _use_geventpool_db = uses_geventpool_database_backend()
-    _pg_options = {"pool": False} if _use_geventpool_db else {
-        "application_name": db_application_name(),
-    }
-    if _use_geventpool_db:
-        _pg_options.update({
-            "MAX_CONNS": 8,   # Per-worker pool size; 4 workers × 8 = 32 total < pg max_connections=100
-            "REUSE_CONNS": 3, # Connections to keep warm between requests
-            "CONN_MAX_LIFETIME": DATABASE_POOL_CONN_MAX_LIFETIME or None,
-        })
-
-    DATABASES = {
-        "default": {
-            "ENGINE": (
-                "dispatcharr.db.backends.postgresql_psycopg3"
-                if _use_geventpool_db
-                else "django.db.backends.postgresql"
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": "/data/dispatcharr.db",
+        "OPTIONS": {
+            "timeout": 30,
+            "init_command": (
+                "PRAGMA journal_mode=WAL;"
+                "PRAGMA synchronous=NORMAL;"
+                "PRAGMA foreign_keys=ON;"
+                "PRAGMA cache_size=-16000;"
             ),
-            "NAME": os.environ.get("POSTGRES_DB", "dispatcharr"),
-            "USER": os.environ.get("POSTGRES_USER", "dispatch"),
-            "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "secret"),
-            "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
-            "PORT": int(os.environ.get("POSTGRES_PORT", 5432)),
-            "CONN_MAX_AGE": DATABASE_CONN_MAX_AGE,
-            "OPTIONS": _pg_options,
-        }
+        },
     }
-
-    if not _use_geventpool_db:
-        startup_log(
-            f"PostgreSQL: standard backend for Celery ({_pg_options.get('application_name')})"
-        )
-
-    if POSTGRES_SSL:
-        _validate_tls_cert_paths([
-            ("POSTGRES_SSL_CA_CERT", POSTGRES_SSL_CA_CERT),
-            ("POSTGRES_SSL_CERT", POSTGRES_SSL_CERT),
-            ("POSTGRES_SSL_KEY", POSTGRES_SSL_KEY),
-        ], "PostgreSQL")
-
-        DATABASES["default"]["OPTIONS"].update({
-            "sslmode": POSTGRES_SSL_MODE,
-        })
-        if POSTGRES_SSL_CA_CERT:
-            DATABASES["default"]["OPTIONS"]["sslrootcert"] = POSTGRES_SSL_CA_CERT
-        if POSTGRES_SSL_CERT:
-            DATABASES["default"]["OPTIONS"]["sslcert"] = POSTGRES_SSL_CERT
-        if POSTGRES_SSL_KEY:
-            DATABASES["default"]["OPTIONS"]["sslkey"] = POSTGRES_SSL_KEY
-
-        _mtls = "enabled" if POSTGRES_SSL_CERT and POSTGRES_SSL_KEY else "disabled"
-        startup_log(f"PostgreSQL TLS: enabled (sslmode={POSTGRES_SSL_MODE}, mTLS={_mtls})")
+}
 
 AUTH_PASSWORD_VALIDATORS = [
     {

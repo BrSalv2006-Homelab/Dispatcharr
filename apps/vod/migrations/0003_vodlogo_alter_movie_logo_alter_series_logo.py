@@ -4,132 +4,37 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
-def drop_vod_logo_fks_if_postgres(apps, schema_editor):
-    """Drop Movie/Series logo FK constraints on PostgreSQL before remapping IDs."""
-    if schema_editor.connection.vendor != 'postgresql':
-        return
-    with schema_editor.connection.cursor() as cursor:
-        cursor.execute("""
-            DO $$
-            DECLARE
-                constraint_name text;
-            BEGIN
-                SELECT conname INTO constraint_name
-                FROM pg_constraint
-                WHERE conrelid = 'vod_movie'::regclass
-                AND conname LIKE '%logo_id%fk%';
-
-                IF constraint_name IS NOT NULL THEN
-                    EXECUTE 'ALTER TABLE vod_movie DROP CONSTRAINT ' || constraint_name;
-                END IF;
-            END $$;
-        """)
-        cursor.execute("""
-            DO $$
-            DECLARE
-                constraint_name text;
-            BEGIN
-                SELECT conname INTO constraint_name
-                FROM pg_constraint
-                WHERE conrelid = 'vod_series'::regclass
-                AND conname LIKE '%logo_id%fk%';
-
-                IF constraint_name IS NOT NULL THEN
-                    EXECUTE 'ALTER TABLE vod_series DROP CONSTRAINT ' || constraint_name;
-                END IF;
-            END $$;
-        """)
-
-
 def migrate_vod_logos_forward(apps, schema_editor):
-    """
-    Migrate VOD logos from the Logo table to the new VODLogo table.
-    This copies all logos referenced by movies or series to VODLogo.
-    Uses pure SQL for maximum performance.
-    """
+    """Copy logos referenced by movies or series to VODLogo."""
     from django.db import connection
 
-    if connection.vendor != 'postgresql':
-        Logo = apps.get_model('dispatcharr_channels', 'Logo')
-        VODLogo = apps.get_model('vod', 'VODLogo')
-        Movie = apps.get_model('vod', 'Movie')
-        Series = apps.get_model('vod', 'Series')
+    Logo = apps.get_model('dispatcharr_channels', 'Logo')
+    VODLogo = apps.get_model('vod', 'VODLogo')
+    Movie = apps.get_model('vod', 'Movie')
+    Series = apps.get_model('vod', 'Series')
 
-        used_logo_ids = set(
-            Movie.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
-        ) | set(
-            Series.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
-        )
-        if not used_logo_ids:
-            return
-
-        logo_map = {}
-        for logo in Logo.objects.filter(id__in=used_logo_ids).iterator():
-            vod_logo, _ = VODLogo.objects.get_or_create(
-                url=logo.url, defaults={'name': logo.name}
-            )
-            logo_map[logo.id] = vod_logo.id
-
-        connection.disable_constraint_checking()
-        try:
-            for old_id, new_id in logo_map.items():
-                Movie.objects.filter(logo_id=old_id).update(logo_id=new_id)
-                Series.objects.filter(logo_id=old_id).update(logo_id=new_id)
-        finally:
-            connection.enable_constraint_checking()
+    used_logo_ids = set(
+        Movie.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
+    ) | set(
+        Series.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
+    )
+    if not used_logo_ids:
         return
 
-    print("\n" + "="*80)
-    print("Starting VOD logo migration...")
-    print("="*80)
+    logo_map = {}
+    for logo in Logo.objects.filter(id__in=used_logo_ids).iterator():
+        vod_logo, _ = VODLogo.objects.get_or_create(
+            url=logo.url, defaults={'name': logo.name}
+        )
+        logo_map[logo.id] = vod_logo.id
 
-    with connection.cursor() as cursor:
-        # Step 1: Copy unique logos from Logo table to VODLogo table
-        # Only copy logos that are used by movies or series
-        print("Copying logos to VODLogo table...")
-        cursor.execute("""
-            INSERT INTO vod_vodlogo (name, url)
-            SELECT DISTINCT l.name, l.url
-            FROM dispatcharr_channels_logo l
-            WHERE l.id IN (
-                SELECT DISTINCT logo_id FROM vod_movie WHERE logo_id IS NOT NULL
-                UNION
-                SELECT DISTINCT logo_id FROM vod_series WHERE logo_id IS NOT NULL
-            )
-            ON CONFLICT (url) DO NOTHING
-        """)
-        print(f"Created VODLogo entries")
-
-        # Step 2: Update movies to point to VODLogo IDs using JOIN
-        print("Updating movie references...")
-        cursor.execute("""
-            UPDATE vod_movie m
-            SET logo_id = v.id
-            FROM dispatcharr_channels_logo l
-            INNER JOIN vod_vodlogo v ON l.url = v.url
-            WHERE m.logo_id = l.id
-            AND m.logo_id IS NOT NULL
-        """)
-        movie_count = cursor.rowcount
-        print(f"Updated {movie_count} movies with new VOD logo references")
-
-        # Step 3: Update series to point to VODLogo IDs using JOIN
-        print("Updating series references...")
-        cursor.execute("""
-            UPDATE vod_series s
-            SET logo_id = v.id
-            FROM dispatcharr_channels_logo l
-            INNER JOIN vod_vodlogo v ON l.url = v.url
-            WHERE s.logo_id = l.id
-            AND s.logo_id IS NOT NULL
-        """)
-        series_count = cursor.rowcount
-        print(f"Updated {series_count} series with new VOD logo references")
-
-    print("="*80)
-    print("VOD logo migration completed successfully!")
-    print(f"Summary: Updated {movie_count} movies and {series_count} series")
-    print("="*80 + "\n")
+    connection.disable_constraint_checking()
+    try:
+        for old_id, new_id in logo_map.items():
+            Movie.objects.filter(logo_id=old_id).update(logo_id=new_id)
+            Series.objects.filter(logo_id=old_id).update(logo_id=new_id)
+    finally:
+        connection.enable_constraint_checking()
 
 
 def migrate_vod_logos_backward(apps, schema_editor):
@@ -267,10 +172,7 @@ class Migration(migrations.Migration):
             },
         ),
 
-        # Step 2: Remove foreign key constraints temporarily on PostgreSQL
-        migrations.RunPython(drop_vod_logo_fks_if_postgres, migrations.RunPython.noop),
-
-        # Step 3: Migrate the data (this copies logos and updates references)
+        # Step 2: Migrate the data (this copies logos and updates references)
         migrations.RunPython(migrate_vod_logos_forward, migrate_vod_logos_backward),
 
         # Step 4: Now we can safely alter the foreign keys to point to VODLogo
