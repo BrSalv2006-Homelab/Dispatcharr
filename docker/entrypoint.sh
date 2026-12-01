@@ -99,7 +99,7 @@ configure_uwsgi_workers() {
 }
 
 configure_celery_autoscale_workers() {
-    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-6}"
+    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-2}"
     CELERY_MIN_WORKERS="${CELERY_MIN_WORKERS:-1}"
     validate_worker_count "CELERY_MAX_WORKERS" "$CELERY_MAX_WORKERS"
     validate_worker_count "CELERY_MIN_WORKERS" "$CELERY_MIN_WORKERS"
@@ -127,6 +127,7 @@ if [[ "${DISPATCHARR_ENV:-}" == "modular" && "${POSTGRES_SSL:-}" == "true" ]]; t
 else
     export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-secret}"
 fi
+export DB_ENGINE="${DB_ENGINE:-sqlite}"
 export DISPATCHARR_ENV=${DISPATCHARR_ENV:-aio}
 if [[ "$DISPATCHARR_ENV" == "aio" ]]; then
     # Use Unix socket for loopback values (unset, localhost, 127.0.0.1)
@@ -137,8 +138,10 @@ else
     export POSTGRES_HOST=${POSTGRES_HOST:-localhost}
 fi
 export POSTGRES_PORT=${POSTGRES_PORT:-5432}
-export PG_VERSION=$(ls /usr/lib/postgresql/ | sort -V | tail -n 1)
-export PG_BINDIR="/usr/lib/postgresql/${PG_VERSION}/bin"
+if [ "$DB_ENGINE" != "sqlite" ] && [ -d /usr/lib/postgresql ]; then
+    export PG_VERSION=$(ls /usr/lib/postgresql/ | sort -V | tail -n 1)
+    export PG_BINDIR="/usr/lib/postgresql/${PG_VERSION}/bin"
+fi
 export REDIS_HOST=${REDIS_HOST:-localhost}
 export REDIS_PORT=${REDIS_PORT:-6379}
 export REDIS_DB=${REDIS_DB:-0}
@@ -180,7 +183,7 @@ export CELERY_NICE_LEVEL=$((CELERY_NICE_ABSOLUTE - UWSGI_NICE_LEVEL))
 if [ "$DISPATCHARR_DEBUG" = "true" ]; then
     configure_uwsgi_workers 1
 else
-    configure_uwsgi_workers 4
+    configure_uwsgi_workers 2
 fi
 configure_celery_autoscale_workers
 
@@ -238,7 +241,7 @@ export POSTGRES_DIR=/data/db
 # pick up the new values (not stale ones from a previous run).
 # Define all variables to process
 variables=(
-    PATH VIRTUAL_ENV
+    PATH VIRTUAL_ENV DB_ENGINE
     POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD POSTGRES_HOST POSTGRES_PORT
     DISPATCHARR_ENV DISPATCHARR_LOG_LEVEL
     REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD REDIS_USER REDIS_IDLE_TIMEOUT REDIS_MAX_CONNECTIONS POSTGRES_DIR DISPATCHARR_PORT
@@ -316,60 +319,51 @@ exec 3>&1
 exec > >({ supervise_log_collector \
     "$POSTGRES_USER" "$VIRTUAL_ENV/bin/python" "$LOG_FILE_DIR"; } >&3 2>&3) 2>&1
 
-# Fix TLS client key permissions/ownership BEFORE any external PG connections.
-# Must run after 01-user-setup.sh (user exists for chown) and before
-# 02-postgres.sh / pg_isready (which make the first external PG connections).
-FIXED_KEY_PATH="/data/.pg-client.key"
-. /app/docker/init/00-fix-pg-ssl-key.sh
-# Propagate the fixed path to login shells (su - strips env vars)
-if [ "${POSTGRES_SSL_KEY:-}" = "$FIXED_KEY_PATH" ]; then
-    sed -i "/^POSTGRES_SSL_KEY=/d" /etc/environment
-    echo "POSTGRES_SSL_KEY='$FIXED_KEY_PATH'" >> /etc/environment
-    sed -i "s|export POSTGRES_SSL_KEY=.*|export POSTGRES_SSL_KEY='$FIXED_KEY_PATH'|" /etc/profile.d/dispatcharr.sh
+if [ "$DB_ENGINE" != "sqlite" ]; then
+    # Fix TLS client key permissions/ownership BEFORE any external PG connections.
+    FIXED_KEY_PATH="/data/.pg-client.key"
+    . /app/docker/init/00-fix-pg-ssl-key.sh
+    if [ "${POSTGRES_SSL_KEY:-}" = "$FIXED_KEY_PATH" ]; then
+        sed -i "/^POSTGRES_SSL_KEY=/d" /etc/environment
+        echo "POSTGRES_SSL_KEY='$FIXED_KEY_PATH'" >> /etc/environment
+        sed -i "s|export POSTGRES_SSL_KEY=.*|export POSTGRES_SSL_KEY='$FIXED_KEY_PATH'|" /etc/profile.d/dispatcharr.sh
+    fi
+
+    setup_pg_ssl_env
+
+    echo "Setting up PostgreSQL..."
+    . /app/docker/init/02-postgres.sh
 fi
-
-# Export libpq TLS env vars so all subsequent psql/pg_dump/pg_isready calls
-# (in 02-postgres.sh, modular-mode checks, etc.) use TLS automatically.
-setup_pg_ssl_env
-
-# Initialize PostgreSQL (script handles modular vs internal mode internally)
-echo "Setting up PostgreSQL..."
-. /app/docker/init/02-postgres.sh
 
 echo "Starting init process..."
 . /app/docker/init/03-init-dispatcharr.sh
 
-# Start PostgreSQL if NOT in modular mode (using external database)
-if [[ "$DISPATCHARR_ENV" != "modular" ]]; then
-    echo "Starting Postgres..."
-    prepare_pg_socket_dir
-    su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} start -w -t 300 -o '-c port=${POSTGRES_PORT}'"
-    # Wait for PostgreSQL to be ready
-    # Name a role and database that exist, so the probe logs no FATAL.
-    until su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_isready -h ${POSTGRES_HOST} -p ${POSTGRES_PORT} -U ${POSTGRES_USER} -d template1" >/dev/null 2>&1; do
-        echo_with_timestamp "Waiting for PostgreSQL to be ready..."
-        sleep 1
-    done
-    postgres_pid=$(su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} status" | sed -n 's/.*PID: \([0-9]\+\).*/\1/p')
-    echo "✅ Postgres started with PID $postgres_pid"
-    if [ -n "$postgres_pid" ]; then pids+=("$postgres_pid"); pid_names[$postgres_pid]="postgres"; fi
+if [ "$DB_ENGINE" != "sqlite" ]; then
+    if [[ "$DISPATCHARR_ENV" != "modular" ]]; then
+        echo "Starting Postgres..."
+        prepare_pg_socket_dir
+        su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} start -w -t 300 -o '-c port=${POSTGRES_PORT}'"
+        until su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_isready -h ${POSTGRES_HOST} -p ${POSTGRES_PORT} -U ${POSTGRES_USER} -d template1" >/dev/null 2>&1; do
+            echo_with_timestamp "Waiting for PostgreSQL to be ready..."
+            sleep 1
+        done
+        postgres_pid=$(su - "$POSTGRES_USER" -c "$PG_BINDIR/pg_ctl -D ${POSTGRES_DIR} status" | sed -n 's/.*PID: \([0-9]\+\).*/\1/p')
+        echo "✅ Postgres started with PID $postgres_pid"
+        if [ -n "$postgres_pid" ]; then pids+=("$postgres_pid"); pid_names[$postgres_pid]="postgres"; fi
 
-    # Unconditional startup guarantees — run on every AIO startup.
-    # Each is idempotent and handles all scenarios (fresh, upgrade, restart).
-    promote_app_role
-    ensure_app_database
-else
-    echo "🔗 Modular mode: Using external PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}"
-    # Wait for external PostgreSQL to be ready using pg_isready (checks actual protocol readiness)
-    echo_with_timestamp "Waiting for external PostgreSQL to be ready..."
-    until $PG_BINDIR/pg_isready -h "${POSTGRES_HOST}" -p "${POSTGRES_PORT}" -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -q >/dev/null 2>&1; do
-        echo_with_timestamp "Waiting for PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}..."
-        sleep 1
-    done
-    echo "✅ External PostgreSQL is ready"
+        promote_app_role
+        ensure_app_database
+    else
+        echo "🔗 Modular mode: Using external PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}"
+        echo_with_timestamp "Waiting for external PostgreSQL to be ready..."
+        until $PG_BINDIR/pg_isready -h "${POSTGRES_HOST}" -p "${POSTGRES_PORT}" -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -q >/dev/null 2>&1; do
+            echo_with_timestamp "Waiting for PostgreSQL at ${POSTGRES_HOST}:${POSTGRES_PORT}..."
+            sleep 1
+        done
+        echo "✅ External PostgreSQL is ready"
 
-    # Check PostgreSQL version compatibility
-    check_external_postgres_version || exit 1
+        check_external_postgres_version || exit 1
+    fi
 fi
 
 # Wait for Redis to be ready and flush stale state.
@@ -385,8 +379,10 @@ if [[ "$DISPATCHARR_ENV" == "modular" ]]; then
     echo "✅ Redis is ready"
 fi
 
-# Ensure database encoding is UTF8 (handles both internal and external databases)
-ensure_utf8_encoding
+# Ensure database encoding is UTF8 (handles both internal and external PostgreSQL)
+if [ "$DB_ENGINE" != "sqlite" ]; then
+    ensure_utf8_encoding
+fi
 
 if [[ "$DISPATCHARR_ENV" = "dev" ]]; then
     . /app/docker/init/99-init-dev.sh
@@ -405,7 +401,7 @@ fi
 
 
 # --- NumPy version switching for legacy hardware ---
-if [ "$USE_LEGACY_NUMPY" = "true" ]; then
+if [ "$USE_LEGACY_NUMPY" = "true" ] && ls /opt/numpy-*.whl >/dev/null 2>&1; then
     # Check if NumPy was compiled with baseline support
     if "$VIRTUAL_ENV/bin/python" -c "import numpy; numpy.show_config()" 2>&1 | grep -qi "baseline" || [ $? -ne 0 ]; then
         echo_with_timestamp "🔧 Switching to legacy NumPy (no CPU baseline)..."
@@ -463,9 +459,11 @@ pids+=("$uwsgi_pid"); pid_names[$uwsgi_pid]="uwsgi"
 echo "⏳ Waiting for services to fully initialize before hardware check..."
 sleep 5
 
-# Run hardware check
-echo "🔍 Running hardware acceleration check..."
-. /app/docker/init/04-check-hwaccel.sh
+# Run hardware check only when requested
+if [ -f /app/docker/init/04-check-hwaccel.sh ] && [ "${CHECK_HWACCEL:-false}" = "true" ]; then
+    echo "🔍 Running hardware acceleration check..."
+    . /app/docker/init/04-check-hwaccel.sh
+fi
 
 # Wait for at least one process to exit and log the process that exited first
 if [ ${#pids[@]} -gt 0 ]; then

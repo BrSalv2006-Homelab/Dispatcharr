@@ -284,11 +284,20 @@ POSTGRES_SSL_CA_CERT = os.environ.get("POSTGRES_SSL_CA_CERT", "")
 POSTGRES_SSL_CERT = os.environ.get("POSTGRES_SSL_CERT", "")
 POSTGRES_SSL_KEY = os.environ.get("POSTGRES_SSL_KEY", "")
 
-if os.getenv("DB_ENGINE", None) == "sqlite":
+if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": "/data/dispatcharr.db",
+            "OPTIONS": {
+                "timeout": 30,
+                "init_command": (
+                    "PRAGMA journal_mode=WAL;"
+                    "PRAGMA synchronous=NORMAL;"
+                    "PRAGMA foreign_keys=ON;"
+                    "PRAGMA cache_size=-16000;"
+                ),
+            },
         }
     }
 else:

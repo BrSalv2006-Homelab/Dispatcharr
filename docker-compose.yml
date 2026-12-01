@@ -1,0 +1,31 @@
+services:
+  dispatcharr:
+    container_name: dispatcharr
+    image: ghcr.io/brsalv2006-homelab/dispatcharr:latest
+    restart: unless-stopped
+    env_file:
+      - dispatcharr.env
+    volumes:
+      - dispatcharr_data:/data
+    networks:
+      - caddy_network
+    labels:
+      caddy: http://dispatcharr.example.com
+      caddy.reverse_proxy: "{{upstreams 9191}}"
+      caddy.reverse_proxy.header_up: "X-Real-IP {http.request.header.CF-Connecting-IP}"
+      caddy_ingress_network: caddy_network
+      homepage.group: "Media"
+      homepage.name: "Dispatcharr"
+      homepage.icon: "mdi-television-classic"
+      homepage.href: "https://dispatcharr.example.com"
+      homepage.description: "IPTV Stream & EPG Manager"
+      homepage.showStats: "true"
+
+volumes:
+  dispatcharr_data:
+    name: dispatcharr_data
+
+networks:
+  caddy_network:
+    name: caddy_network
+    external: true
