@@ -1,6 +1,10 @@
 
-from django.contrib.postgres.operations import AddIndexConcurrently
 from django.db import migrations, models
+
+try:
+    from django.contrib.postgres.operations import AddIndexConcurrently
+except ImportError:
+    AddIndexConcurrently = migrations.AddIndex
 
 
 class AddIndexConcurrentlyIfPostgres(AddIndexConcurrently):
