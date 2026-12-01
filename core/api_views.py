@@ -456,9 +456,6 @@ def environment(request):
                 threading.Thread(target=_perform_ip_lookup, daemon=True).start()
             ip_lookup_pending = True
 
-    # Get environment mode and TLS status from settings
-    postgres_ssl = getattr(django_settings, "POSTGRES_SSL", False)
-
     return Response(
         {
             "authenticated": True,
@@ -476,11 +473,6 @@ def environment(request):
                 "REDIS_TLS_STATUS",
                 {"enabled": False, "verify": False, "mtls": False},
             ),
-            "postgres_tls": {
-                "enabled": postgres_ssl,
-                "ssl_mode": getattr(django_settings, "POSTGRES_SSL_MODE", "verify-full") if postgres_ssl else None,
-                "mtls": bool(getattr(django_settings, "POSTGRES_SSL_CERT", "") and getattr(django_settings, "POSTGRES_SSL_KEY", "")),
-            },
         }
     )
 

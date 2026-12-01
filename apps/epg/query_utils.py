@@ -159,11 +159,7 @@ def _expand_placeholders(token, phrases, regex_groups):
 
 
 def build_q_object(field_name, term, use_regex=False, whole_words=False):
-    """Build a single Q object for one search term.
-
-    `whole_words` uses `\\y` on PostgreSQL and `\\b` everywhere else so the
-    pattern actually anchors on a word boundary regardless of backend.
-    """
+    """Build a single Q object for one search term."""
     term = term.strip()
     if not term:
         return Q()
@@ -171,9 +167,7 @@ def build_q_object(field_name, term, use_regex=False, whole_words=False):
     if use_regex:
         return Q(**{f'{field_name}__iregex': term})
     if whole_words:
-        from django.db import connection
-        boundary = r'\y' if connection.vendor == 'postgresql' else r'\b'
-        pattern = boundary + re.escape(term) + boundary
+        pattern = r'\b' + re.escape(term) + r'\b'
         return Q(**{f'{field_name}__iregex': pattern})
     return Q(**{f'{field_name}__icontains': term})
 
@@ -310,27 +304,16 @@ def _iregex_terms(query):
 
 
 def validate_program_text_query(field_name, raw_value, use_regex=False, whole_words=False):
-    """Return an error message if a regex term cannot compile, else None.
-
-    PostgreSQL is asked to compile each regex against an empty string, inside
-    a savepoint, so a bad pattern does not abort the caller's transaction and
-    a valid pattern does not scan program rows. Contains terms are not regexes
-    and are not checked.
-    """
+    """Return an error message if a regex term cannot compile, else None."""
     terms = _iregex_terms(parse_text_query(
         field_name, raw_value, use_regex=use_regex, whole_words=whole_words
     ))
     if not terms:
         return None
 
-    from django.db import DataError, connection, transaction
-
-    try:
-        with transaction.atomic():
-            with connection.cursor() as cursor:
-                for term in terms:
-                    cursor.execute("SELECT '' ~* %s", [term])
-                    cursor.fetchone()
-    except DataError as exc:
-        return str(exc)
+    for term in terms:
+        try:
+            re.compile(term, re.IGNORECASE)
+        except re.error as exc:
+            return str(exc)
     return None

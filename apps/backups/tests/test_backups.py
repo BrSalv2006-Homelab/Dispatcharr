@@ -15,96 +15,6 @@ from apps.backups import services
 User = get_user_model()
 
 
-class PgEnvTlsTestCase(TestCase):
-    """Test that _get_pg_env includes TLS and password env vars correctly."""
-    databases = []
-
-    @patch('apps.backups.services.settings')
-    def test_pg_env_includes_ssl_vars_when_tls_enabled(self, mock_settings):
-        mock_settings.DATABASES = {
-            "default": {
-                "ENGINE": "django.db.backends.postgresql",
-                "NAME": "testdb",
-                "USER": "testuser",
-                "PASSWORD": "testpass",
-                "HOST": "localhost",
-                "PORT": 5432,
-                "OPTIONS": {
-                    "sslmode": "verify-full",
-                    "sslrootcert": "/certs/ca.crt",
-                    "sslcert": "/certs/client.crt",
-                    "sslkey": "/certs/client.key",
-                },
-            }
-        }
-        env = services._get_pg_env()
-        self.assertEqual(env["PGSSLMODE"], "verify-full")
-        self.assertEqual(env["PGSSLROOTCERT"], "/certs/ca.crt")
-        self.assertEqual(env["PGSSLCERT"], "/certs/client.crt")
-        self.assertEqual(env["PGSSLKEY"], "/certs/client.key")
-        self.assertEqual(env["PGPASSWORD"], "testpass")
-
-    @patch('apps.backups.services.settings')
-    def test_pg_env_no_ssl_vars_when_tls_disabled(self, mock_settings):
-        mock_settings.DATABASES = {
-            "default": {
-                "ENGINE": "django.db.backends.postgresql",
-                "NAME": "testdb",
-                "USER": "testuser",
-                "PASSWORD": "testpass",
-                "HOST": "localhost",
-                "PORT": 5432,
-            }
-        }
-        env = services._get_pg_env()
-        self.assertNotIn("PGSSLMODE", env)
-        self.assertNotIn("PGSSLROOTCERT", env)
-        self.assertNotIn("PGSSLCERT", env)
-        self.assertNotIn("PGSSLKEY", env)
-        self.assertEqual(env["PGPASSWORD"], "testpass")
-
-    @patch('apps.backups.services.settings')
-    def test_pg_env_no_password_when_empty(self, mock_settings):
-        """Cert-only auth: PGPASSWORD must not be set when password is empty."""
-        mock_settings.DATABASES = {
-            "default": {
-                "ENGINE": "django.db.backends.postgresql",
-                "NAME": "testdb",
-                "USER": "testuser",
-                "PASSWORD": "",
-                "HOST": "localhost",
-                "PORT": 5432,
-                "OPTIONS": {"sslmode": "verify-full"},
-            }
-        }
-        env = services._get_pg_env()
-        self.assertNotIn("PGPASSWORD", env)
-        self.assertEqual(env["PGSSLMODE"], "verify-full")
-
-    @patch('apps.backups.services.settings')
-    def test_pg_env_partial_ssl_options(self, mock_settings):
-        """Server-only TLS: only sslmode and CA cert, no client cert/key."""
-        mock_settings.DATABASES = {
-            "default": {
-                "ENGINE": "django.db.backends.postgresql",
-                "NAME": "testdb",
-                "USER": "testuser",
-                "PASSWORD": "pass",
-                "HOST": "localhost",
-                "PORT": 5432,
-                "OPTIONS": {
-                    "sslmode": "verify-ca",
-                    "sslrootcert": "/certs/ca.crt",
-                },
-            }
-        }
-        env = services._get_pg_env()
-        self.assertEqual(env["PGSSLMODE"], "verify-ca")
-        self.assertEqual(env["PGSSLROOTCERT"], "/certs/ca.crt")
-        self.assertNotIn("PGSSLCERT", env)
-        self.assertNotIn("PGSSLKEY", env)
-
-
 class BackupServicesTestCase(TestCase):
     """Test cases for backup services"""
 
@@ -130,12 +40,10 @@ class BackupServicesTestCase(TestCase):
             mock_path_instance.mkdir.assert_called_once_with(parents=True, exist_ok=True)
 
     @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
     @patch('apps.backups.services._dump_sqlite')
-    def test_create_backup_success_sqlite(self, mock_dump_sqlite, mock_is_pg, mock_get_backup_dir):
+    def test_create_backup_success_sqlite(self, mock_dump_sqlite, mock_get_backup_dir):
         """Test successful backup creation with SQLite"""
         mock_get_backup_dir.return_value = Path(self.temp_backup_dir)
-        mock_is_pg.return_value = False
 
         # Mock SQLite dump to create a temp file
         def mock_dump(output_file):
@@ -160,36 +68,6 @@ class BackupServicesTestCase(TestCase):
             metadata = json.loads(zf.read('metadata.json'))
             self.assertEqual(metadata['version'], 2)
             self.assertEqual(metadata['database_type'], 'sqlite')
-
-    @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
-    @patch('apps.backups.services._dump_postgresql')
-    def test_create_backup_success_postgresql(self, mock_dump_pg, mock_is_pg, mock_get_backup_dir):
-        """Test successful backup creation with PostgreSQL"""
-        mock_get_backup_dir.return_value = Path(self.temp_backup_dir)
-        mock_is_pg.return_value = True
-
-        # Mock PostgreSQL dump to create a temp file
-        def mock_dump(output_file):
-            output_file.write_bytes(b"pg dump data")
-
-        mock_dump_pg.side_effect = mock_dump
-
-        result = services.create_backup()
-
-        self.assertIsInstance(result, Path)
-        self.assertTrue(result.exists())
-
-        # Verify the backup contains expected files
-        with ZipFile(result, 'r') as zf:
-            names = zf.namelist()
-            self.assertIn('database.dump', names)
-            self.assertIn('metadata.json', names)
-
-            # Check metadata
-            metadata = json.loads(zf.read('metadata.json'))
-            self.assertEqual(metadata['version'], 2)
-            self.assertEqual(metadata['database_type'], 'postgresql')
 
     @patch('apps.backups.services.get_backup_dir')
     def test_list_backups_empty(self, mock_get_backup_dir):
@@ -242,36 +120,11 @@ class BackupServicesTestCase(TestCase):
             services.delete_backup("nonexistent-backup.zip")
 
     @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
-    @patch('apps.backups.services._restore_postgresql')
-    def test_restore_backup_postgresql(self, mock_restore_pg, mock_is_pg, mock_get_backup_dir):
-        """Test successful restoration of PostgreSQL backup"""
-        backup_dir = Path(self.temp_backup_dir)
-        mock_get_backup_dir.return_value = backup_dir
-        mock_is_pg.return_value = True
-
-        # Create PostgreSQL backup file
-        backup_file = backup_dir / "test-backup.zip"
-        with ZipFile(backup_file, 'w') as zf:
-            zf.writestr('database.dump', b'pg dump data')
-            zf.writestr('metadata.json', json.dumps({
-                'version': 2,
-                'database_type': 'postgresql',
-                'database_file': 'database.dump'
-            }))
-
-        services.restore_backup(backup_file)
-
-        mock_restore_pg.assert_called_once()
-
-    @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
     @patch('apps.backups.services._restore_sqlite')
-    def test_restore_backup_sqlite(self, mock_restore_sqlite, mock_is_pg, mock_get_backup_dir):
+    def test_restore_backup_sqlite(self, mock_restore_sqlite, mock_get_backup_dir):
         """Test successful restoration of SQLite backup"""
         backup_dir = Path(self.temp_backup_dir)
         mock_get_backup_dir.return_value = backup_dir
-        mock_is_pg.return_value = False
 
         # Create SQLite backup file
         backup_file = backup_dir / "test-backup.zip"
@@ -288,21 +141,19 @@ class BackupServicesTestCase(TestCase):
         mock_restore_sqlite.assert_called_once()
 
     @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
-    def test_restore_backup_database_type_mismatch(self, mock_is_pg, mock_get_backup_dir):
-        """Test restore fails when database type doesn't match"""
+    def test_restore_backup_database_type_mismatch(self, mock_get_backup_dir):
+        """Test restore fails when backup is not SQLite"""
         backup_dir = Path(self.temp_backup_dir)
         mock_get_backup_dir.return_value = backup_dir
-        mock_is_pg.return_value = True  # Current system is PostgreSQL
 
-        # Create SQLite backup file
+        # Create non-SQLite backup file
         backup_file = backup_dir / "test-backup.zip"
         with ZipFile(backup_file, 'w') as zf:
-            zf.writestr('database.sqlite3', 'sqlite data')
+            zf.writestr('database.dump', 'pg data')
             zf.writestr('metadata.json', json.dumps({
                 'version': 2,
-                'database_type': 'sqlite',  # Backup is SQLite
-                'database_file': 'database.sqlite3'
+                'database_type': 'postgresql',
+                'database_file': 'database.dump'
             }))
 
         with self.assertRaises(ValueError) as context:
@@ -334,26 +185,24 @@ class BackupServicesTestCase(TestCase):
         self.assertIn('metadata.json', str(context.exception))
 
     @patch('apps.backups.services.get_backup_dir')
-    @patch('apps.backups.services._is_postgresql')
-    def test_restore_backup_missing_database(self, mock_is_pg, mock_get_backup_dir):
+    def test_restore_backup_missing_database(self, mock_get_backup_dir):
         """Test restoring from backup missing database dump"""
         backup_dir = Path(self.temp_backup_dir)
         mock_get_backup_dir.return_value = backup_dir
-        mock_is_pg.return_value = True
 
         # Create backup file missing database dump
         backup_file = backup_dir / "invalid-backup.zip"
         with ZipFile(backup_file, 'w') as zf:
             zf.writestr('metadata.json', json.dumps({
                 'version': 2,
-                'database_type': 'postgresql',
-                'database_file': 'database.dump'
+                'database_type': 'sqlite',
+                'database_file': 'database.sqlite3'
             }))
 
         with self.assertRaises(ValueError) as context:
             services.restore_backup(backup_file)
 
-        self.assertIn('database.dump', str(context.exception))
+        self.assertIn('database.sqlite3', str(context.exception))
 
 
 class BackupAPITestCase(TestCase):

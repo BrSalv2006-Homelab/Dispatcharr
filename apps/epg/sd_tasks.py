@@ -1875,8 +1875,6 @@ def fetch_schedules_direct(
     BATCH_SIZE = 1000
     try:
         with transaction.atomic():
-            with connection.cursor() as cursor:
-                cursor.execute("SET LOCAL statement_timeout = '10min'")
             total_deleted = 0
             for epg_db_id, day_ranges in epg_changed_date_ranges.items():
                 q = Q()

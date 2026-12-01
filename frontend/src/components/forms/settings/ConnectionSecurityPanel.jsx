@@ -88,77 +88,17 @@ const RedisStatus = ({ tls }) => {
   );
 };
 
-const PostgresStatus = ({ tls }) => {
-  const enabled = tls?.enabled ?? false;
-  const sslMode = tls?.ssl_mode;
-  const mtls = tls?.mtls ?? false;
-
-  const modeBadge = enabled && sslMode ? sslMode : 'Off';
-  let modeColor = 'gray';
-  let modeTooltip = 'Verification mode is not active — TLS is disabled';
-  if (enabled && sslMode) {
-    if (sslMode === 'verify-full') {
-      modeColor = 'green';
-      modeTooltip = 'Server certificate and hostname are both verified';
-    } else if (sslMode === 'verify-ca') {
-      modeColor = 'yellow';
-      modeTooltip =
-        'Server certificate is verified, but hostname is not checked';
-    } else {
-      modeColor = 'yellow';
-      modeTooltip = 'Connection is encrypted but the server is not verified';
-    }
-  }
-
-  const mtlsColor = enabled && mtls ? 'green' : 'gray';
-  const mtlsTooltip =
-    enabled && mtls
-      ? 'Both client and server verify each other with certificates'
-      : 'Mutual authentication is not active';
-
-  return (
-    <TlsServiceCard serviceName="PostgreSQL">
-      <TlsOption
-        label="Encryption"
-        description="Encrypt traffic between Dispatcharr and PostgreSQL."
-        tooltip={
-          enabled
-            ? 'The connection is encrypted'
-            : 'The connection is not encrypted'
-        }
-        badgeText={enabled ? 'Enabled' : 'Disabled'}
-        badgeColor={enabled ? 'green' : 'gray'}
-      />
-      <TlsOption
-        label="Verification Mode"
-        description="How strictly to verify the PostgreSQL server's identity."
-        tooltip={modeTooltip}
-        badgeText={modeBadge}
-        badgeColor={modeColor}
-      />
-      <TlsOption
-        label="Mutual TLS"
-        description="Authenticate Dispatcharr to PostgreSQL using a client certificate."
-        tooltip={mtlsTooltip}
-        badgeText={mtls && enabled ? 'Active' : 'Inactive'}
-        badgeColor={mtlsColor}
-      />
-    </TlsServiceCard>
-  );
-};
-
 const ConnectionSecurityPanel = React.memo(() => {
   const environment = useSettingsStore((s) => s.environment);
 
   return (
     <Stack gap="md">
       <Text size="sm" c="dimmed">
-        Encrypt connections to Redis and PostgreSQL using environment variables
+        Encrypt connections to Redis using environment variables
         in the docker compose file.
       </Text>
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
         <RedisStatus tls={environment.redis_tls} />
-        <PostgresStatus tls={environment.postgres_tls} />
       </SimpleGrid>
     </Stack>
   );

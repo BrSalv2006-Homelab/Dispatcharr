@@ -31,7 +31,7 @@ def refresh_display_zone(force=False):
 
     Only call from contexts that may safely run a database query
     (request/task start, settings writes) — never from the logging path:
-    an emit-time query deadlocks on the psycopg connection lock when the
+    an emit-time query can deadlock on the database connection lock when the
     log record itself originates inside a database call.
     """
     now = time.monotonic()

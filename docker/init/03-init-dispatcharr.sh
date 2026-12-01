@@ -95,10 +95,6 @@ if [ "$(id -u)" = "0" ]; then
         fi
     done
 
-    # /data/db ownership is handled by 02-postgres.sh (sentinel-based reconciliation).
-    # No secondary check needed here — duplicating it could chown without updating
-    # the sentinel, creating inconsistent state.
-
     # Fix /data directory ownership (non-recursive).
     # Tolerates failure for the same external-mount reasons as DATA_DIRS.
     if [ -d "/data" ] && [ "$(stat -c '%u:%g' /data 2>/dev/null)" != "$PUID:$PGID" ]; then

@@ -9,7 +9,7 @@ producers; bounded memory with drop-oldest and an explicit dropped-lines
 marker absorbs disk stalls (markers are file-only: the forwarded stream never
 dropped anything). Every line is rewritten into the canonical
 "stamp [offset] LEVEL source rest" grammar and swept for provider
-credentials -- which is why uwsgi, postgres, redis and the entrypoint are
+credentials -- which is why uwsgi, redis and the entrypoint are
 masked here and not by any Python formatter. Owns rotation and pruning.
 Django-free; configured via <logdir>/config/collector.conf from apply_settings().
 """
@@ -87,19 +87,6 @@ _DEFAULT_CONF = {
 # One canonical shape for every source: "stamp [offset] LEVEL source rest".
 _CANON = re.compile(rb"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} [+-]\d{4} ")
 _REDIS_LEVELS = {b".": b"DEBUG", b"-": b"DEBUG", b"*": b"INFO", b"#": b"WARNING"}
-# Postgres repeats its prefix on DETAIL/HINT/STATEMENT, so those arrive as
-# stamped lines that belong to the severity above them.
-_PG_SEVERITY = re.compile(rb"^([A-Z]+)\d*:")
-_PG_LEVELS = {
-    b"DEBUG": b"DEBUG",
-    b"LOG": b"INFO",
-    b"INFO": b"INFO",
-    b"NOTICE": b"INFO",
-    b"WARNING": b"WARNING",
-    b"ERROR": b"ERROR",
-    b"FATAL": b"CRITICAL",
-    b"PANIC": b"CRITICAL",
-}
 _NGX_LEVELS = {
     b"debug": b"DEBUG",
     b"info": b"INFO",
@@ -119,9 +106,6 @@ _UWSGI = re.compile(rb"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d{3}) - ")
 _SHELL = re.compile(rb"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - ")
 _REDIS = re.compile(
     rb"^(\d+:[MCSX]) (\d{1,2} \w{3} \d{4} \d{2}:\d{2}:\d{2})\.(\d{3}) "
-)
-_PG = re.compile(
-    rb"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.(\d{3}) ([A-Za-z0-9+\-]{2,5}) (\[\d+\] )"
 )
 _NGX_ERR = re.compile(rb"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) (\[\w+\] )")
 _NGX_ACC = re.compile(
@@ -347,7 +331,6 @@ class Collector:
         self._conf_stamp = None
         self._continuation = False
         self._in_traceback = False
-        self._pg_level = b"INFO"
         self.conf = dict(_DEFAULT_CONF)
         self._redact_failed_at = float("-inf")
         self._display_zone = _boot_display_zone()
@@ -428,21 +411,6 @@ class Collector:
     def _now_stamp(self):
         return self._render(datetime.now(timezone.utc))
 
-    def _zone_for_token(self, token, stamp):
-        # Postgres carries its own log_timezone: match the abbreviation it stamps
-        # against the zones this container knows before assuming the clock.
-        if token in (b"UTC", b"GMT"):
-            return timezone.utc
-        try:
-            name = token.decode()
-            naive = datetime.strptime(stamp.decode(), "%Y-%m-%d %H:%M:%S")
-            for zone in (self._display_zone, self._pid1_zone, self._container_zone):
-                if naive.replace(tzinfo=zone).tzname() == name:
-                    return zone
-        except Exception:
-            pass
-        return self._container_zone
-
     def _parse_naive(self, stamp, ms, zone, fmt="%Y-%m-%d %H:%M:%S"):
         if fmt == "%Y-%m-%d %H:%M:%S" and len(stamp) == 19:
             # Fixed-width ISO stamps dominate the stream; int slices beat strptime.
@@ -513,27 +481,6 @@ class Collector:
                     + b" redis "
                     + m.group(1)
                     + b" "
-                    + rest
-                )
-            m = _PG.match(raw)
-            if m:
-                dt = self._parse_naive(
-                    m.group(1),
-                    int(m.group(2)),
-                    self._zone_for_token(m.group(3), m.group(1)),
-                )
-                rest = raw[m.end() :]
-                sev = _PG_SEVERITY.match(rest)
-                level = _PG_LEVELS.get(sev.group(1) if sev else b"")
-                if level is None:
-                    level = self._pg_level
-                else:
-                    self._pg_level = level
-                return (
-                    f"{self._render(dt)} ".encode()
-                    + level
-                    + b" postgres "
-                    + m.group(4)
                     + rest
                 )
             m = _NGX_ERR.match(raw)

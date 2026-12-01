@@ -174,7 +174,7 @@ class CoreSettingsGroupCacheTests(TestCase):
                     "ua-from-db",
                 )
         self.assertTrue(
-            any("falling back to Postgres" in line for line in logs.output)
+            any("falling back to SQLite" in line for line in logs.output)
         )
 
     def test_invalidate_tolerates_redis_unavailable(self):
@@ -190,7 +190,7 @@ class CoreSettingsGroupCacheTests(TestCase):
             with self.assertLogs("core.models", level="WARNING") as logs:
                 CoreSettings.invalidate_group_cache(SYSTEM_SETTINGS_KEY)
         self.assertTrue(
-            any("falling back to Postgres" in line for line in logs.output)
+            any("falling back to SQLite" in line for line in logs.output)
         )
 
     def test_cache_helpers_do_not_swallow_non_redis_errors(self):

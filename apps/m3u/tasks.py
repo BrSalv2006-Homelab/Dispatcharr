@@ -2356,7 +2356,7 @@ def sync_auto_channels(account_id, scan_start_time=None):
             # preview API. This ensures auto-sync accepts the same patterns
             # the user tested in the frontend (e.g. `(?)` as a no-op inline
             # modifier), and avoids passing potentially incompatible syntax
-            # to PostgreSQL's regex engine.
+            # to the database's regex engine.
             streams_is_list = False
             if name_match_regex:
                 try:
@@ -2810,7 +2810,7 @@ def sync_auto_channels(account_id, scan_start_time=None):
             # bulk_create skips post_save, so the EPG parse task is dispatched
             # once per unique epg_data_id below rather than per channel.
             # Pairs are (Channel(), Stream) so the post-loop step can attach
-            # ChannelStream rows using the IDs Postgres returns.
+            # ChannelStream rows using the IDs the DB returns.
             new_channels_pending = []
 
             for stream in current_streams:
@@ -3022,7 +3022,7 @@ def sync_auto_channels(account_id, scan_start_time=None):
                     continue
 
             # Bulk-create channels, then dependent rows using the IDs
-            # Postgres returns. bulk_create skips post_save, so the EPG
+            # returned by bulk_create. bulk_create skips post_save, so the EPG
             # parse task is dispatched explicitly per-epg_data_id below
             # to avoid flooding Celery at scale.
             if new_channels_pending:

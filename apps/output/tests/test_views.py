@@ -691,57 +691,6 @@ class XcVodSeriesDistinctTests(TestCase):
 
         self.assertEqual([r["name"] for r in results], ["Alpha Show", "Zulu Show"])
 
-    @skipUnless(connection.vendor == "postgresql", "PostgreSQL-specific query shape")
-    def test_vod_streams_dedupe_query_avoids_movie_join(self):
-        account = self._account(f"acct-{uuid4().hex[:6]}")
-        movie = Movie.objects.create(name="Query Shape Movie")
-        M3UMovieRelation.objects.create(
-            m3u_account=account, movie=movie, stream_id="qs-1"
-        )
-
-        with CaptureQueriesContext(connection) as ctx:
-            xc_get_vod_streams(self.request, self.user)
-
-        distinct_queries = [q for q in ctx.captured_queries if "DISTINCT" in q["sql"]]
-        self.assertEqual(len(distinct_queries), 1)
-        self.assertNotIn('"vod_movie"', distinct_queries[0]["sql"])
-        self.assertNotIn('"vod_vodlogo"', distinct_queries[0]["sql"])
-
-        fetch_queries = [
-            q
-            for q in ctx.captured_queries
-            if '"vod_movie"' in q["sql"] and "DISTINCT" not in q["sql"]
-        ]
-        self.assertGreaterEqual(len(fetch_queries), 1)
-        fetch_sql = fetch_queries[0]["sql"]
-        self.assertNotIn('"vod_vodlogo"', fetch_sql)
-        self.assertNotIn('"vod_vodcategory"', fetch_sql)
-
-    @skipUnless(connection.vendor == "postgresql", "PostgreSQL-specific query shape")
-    def test_series_dedupe_query_avoids_series_join(self):
-        account = self._account(f"acct-{uuid4().hex[:6]}")
-        series = Series.objects.create(name="Query Shape Series")
-        M3USeriesRelation.objects.create(
-            m3u_account=account, series=series, external_series_id="qs-s"
-        )
-
-        with CaptureQueriesContext(connection) as ctx:
-            xc_get_series(self.request, self.user)
-
-        distinct_queries = [q for q in ctx.captured_queries if "DISTINCT" in q["sql"]]
-        self.assertEqual(len(distinct_queries), 1)
-        self.assertNotIn('"vod_series"', distinct_queries[0]["sql"])
-
-        fetch_queries = [
-            q
-            for q in ctx.captured_queries
-            if '"vod_series"' in q["sql"] and "DISTINCT" not in q["sql"]
-        ]
-        self.assertGreaterEqual(len(fetch_queries), 1)
-        fetch_sql = fetch_queries[0]["sql"]
-        self.assertNotIn('"vod_vodlogo"', fetch_sql)
-        self.assertNotIn('"vod_vodcategory"', fetch_sql)
-
 
 XC_VOD_STREAM_KEYS = frozenset({
     "num", "name", "stream_type", "stream_id", "stream_icon", "rating",

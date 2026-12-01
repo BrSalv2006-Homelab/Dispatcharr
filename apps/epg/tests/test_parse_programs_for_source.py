@@ -3,7 +3,6 @@ import tempfile
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.db import connection, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -11,11 +10,8 @@ from apps.channels.models import Channel
 from apps.epg.models import EPGSource, EPGData, ProgramData
 from apps.epg.tasks import (
     parse_programs_for_source,
-    _flush_epg_program_staging_batch,
-    _swap_staged_epg_programs,
     _delete_orphaned_epg_programs,
     _dispatch_late_mapped_epg_parses,
-    _EPG_PARSE_BATCH_SIZE,
 )
 
 
@@ -432,11 +428,7 @@ class ParseProgramsForSourceTests(TestCase):
             _programme_xml('mapped.channel', 'Replacement', self.start, self.stop)
         )
 
-        swap_path = (
-            'apps.epg.tasks._swap_staged_epg_programs'
-            if connection.vendor == 'postgresql'
-            else 'apps.epg.tasks._swap_parsed_epg_programs'
-        )
+        swap_path = 'apps.epg.tasks._swap_parsed_epg_programs'
         with patch(swap_path, side_effect=RuntimeError('simulated insert failure')):
             result = parse_programs_for_source(self.source)
 
@@ -446,100 +438,6 @@ class ParseProgramsForSourceTests(TestCase):
             ProgramData.objects.get(epg=self.mapped_epg).title,
             'Keep Me',
         )
-
-    @patch('apps.epg.tasks.log_system_event')
-    @patch('apps.epg.tasks.send_epg_update')
-    def test_streams_batches_without_holding_full_program_list(self, _send_update, _log_event):
-        if connection.vendor != 'postgresql':
-            self.skipTest('PostgreSQL staging batches are required for this assertion')
-
-        programme_count = _EPG_PARSE_BATCH_SIZE * 2
-        programmes = ''.join(
-            _programme_xml(
-                'mapped.channel',
-                f'Show {idx}',
-                self.start,
-                self.stop,
-            )
-            for idx in range(programme_count)
-        )
-        self._configure_source_file(programmes)
-        flush_sizes = []
-        original_flush = _flush_epg_program_staging_batch
-
-        def tracking_flush(batch):
-            flush_sizes.append(len(batch))
-            return original_flush(batch)
-
-        with patch('apps.epg.tasks._flush_epg_program_staging_batch', side_effect=tracking_flush):
-            result = parse_programs_for_source(self.source)
-
-        self.assertTrue(result)
-        self.assertEqual(ProgramData.objects.filter(epg=self.mapped_epg).count(), programme_count)
-        self.assertEqual(sum(flush_sizes), programme_count)
-        self.assertTrue(all(size <= _EPG_PARSE_BATCH_SIZE for size in flush_sizes))
-        self.assertGreater(len(flush_sizes), 1)
-
-    @patch('apps.epg.tasks.log_system_event')
-    @patch('apps.epg.tasks.send_epg_update')
-    def test_live_programs_remain_until_swap_commits(self, _send_update, _log_event):
-        if connection.vendor != 'postgresql':
-            self.skipTest('PostgreSQL staging swap is required for this assertion')
-
-        ProgramData.objects.create(
-            epg=self.mapped_epg,
-            start_time=self.base_time,
-            end_time=self.base_time + timedelta(hours=1),
-            title='Old Programme',
-            tvg_id=self.mapped_epg.tvg_id,
-        )
-        self._configure_source_file(
-            _programme_xml('mapped.channel', 'New Show', self.start, self.stop)
-        )
-
-        observed_titles_at_swap = []
-
-        def swap_with_visibility_check(mapped_epg_ids, epg_source, *args, **kwargs):
-            observed_titles_at_swap.append(
-                ProgramData.objects.get(epg=self.mapped_epg).title
-            )
-            return _swap_staged_epg_programs(mapped_epg_ids, epg_source, *args, **kwargs)
-
-        with patch('apps.epg.tasks._swap_staged_epg_programs', side_effect=swap_with_visibility_check):
-            result = parse_programs_for_source(self.source)
-
-        self.assertTrue(result)
-        self.assertEqual(observed_titles_at_swap, ['Old Programme'])
-        self.assertEqual(ProgramData.objects.get(epg=self.mapped_epg).title, 'New Show')
-
-    @patch('apps.epg.tasks.log_system_event')
-    @patch('apps.epg.tasks.send_epg_update')
-    def test_swap_delete_is_rolled_back_when_insert_fails(self, _send_update, _log_event):
-        if connection.vendor != 'postgresql':
-            self.skipTest('PostgreSQL staging swap is required for this assertion')
-
-        old_start = self.base_time - timedelta(days=1)
-        ProgramData.objects.create(
-            epg=self.mapped_epg,
-            start_time=old_start,
-            end_time=old_start + timedelta(hours=1),
-            title='Keep Me',
-            tvg_id=self.mapped_epg.tvg_id,
-        )
-        self._configure_source_file(
-            _programme_xml('mapped.channel', 'Replacement', self.start, self.stop)
-        )
-
-        def failing_swap(mapped_epg_ids, epg_source, *args, **kwargs):
-            with transaction.atomic():
-                ProgramData.objects.filter(epg_id__in=mapped_epg_ids).delete()
-                raise RuntimeError('simulated insert failure')
-
-        with patch('apps.epg.tasks._swap_staged_epg_programs', side_effect=failing_swap):
-            result = parse_programs_for_source(self.source)
-
-        self.assertFalse(result)
-        self.assertEqual(ProgramData.objects.get(epg=self.mapped_epg).title, 'Keep Me')
 
     def test_orphan_cleanup_respects_channels_mapped_during_bulk_parse(self):
         late_start = self.base_time - timedelta(days=1)

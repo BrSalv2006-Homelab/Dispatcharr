@@ -78,7 +78,7 @@ def json_byte_size(value):
     """Compact UTF-8 JSON size used for per-app and total caps.
 
     ``allow_nan=False`` matters: a literal like ``1e999`` parses to infinity,
-    which would otherwise serialize as ``Infinity`` and be rejected by Postgres
+    which would otherwise serialize as ``Infinity`` and be rejected by JSON.
     jsonb at save time. Lone surrogates fail the UTF-8 encode for the same reason.
     """
     try:

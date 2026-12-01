@@ -13,9 +13,6 @@ replaced, which breaks asyncio event loop creation in threadpool threads.
 send_websocket_update therefore uses a synchronous Redis path in gevent workers
 instead of asyncio - see _gevent_ws_send() in core/utils.py.
 
-psycopg3 uses Python's socket layer for I/O, so monkey.patch_all() provides
-gevent compatibility without any additional driver patching.
-
 Celery and Daphne run in separate daemon processes and do not load this module.
 
 Note: this module runs before Django configures logging, so it stamps its own

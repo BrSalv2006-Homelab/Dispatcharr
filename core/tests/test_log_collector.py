@@ -501,36 +501,6 @@ class NormalizationTests(SimpleTestCase):
             "2026-08-18 13:00:07,211 +1200 WARNING redis 345:M # Memory overcommit off\n",
         )
 
-    def test_postgres_stamp_rewritten(self):
-        out = self.norm(b"2026-08-18 01:00:00.359 UTC [214] LOG:  starting\n")
-        self.assertEqual(
-            out, "2026-08-18 13:00:00,359 +1200 INFO postgres [214] LOG:  starting\n"
-        )
-
-    def test_postgres_severities_map_to_python_levels(self):
-        for native, level in ((b"FATAL", "CRITICAL"), (b"ERROR", "ERROR"), (b"DEBUG2", "DEBUG")):
-            out = self.norm(
-                b"2026-08-18 01:00:00.359 UTC [214] " + native + b":  boom\n"
-            )
-            self.assertEqual(
-                out,
-                f"2026-08-18 13:00:00,359 +1200 {level} postgres [214] "
-                + native.decode()
-                + ":  boom\n",
-            )
-
-    def test_postgres_trailers_inherit_their_record_severity(self):
-        # Postgres repeats its prefix on DETAIL/STATEMENT, so they arrive stamped.
-        self.norm(b"2026-08-18 01:00:00.359 UTC [214] ERROR:  duplicate key\n")
-        for trailer in (b"DETAIL:  Key (id)=(1) exists.", b"STATEMENT:  INSERT INTO t"):
-            out = self.norm(b"2026-08-18 01:00:00.359 UTC [214] " + trailer + b"\n")
-            self.assertEqual(
-                out,
-                "2026-08-18 13:00:00,359 +1200 ERROR postgres [214] "
-                + trailer.decode()
-                + "\n",
-            )
-
     def test_python_traceback_tail_is_not_stamped(self):
         self.collector._normalize(b"2026-08-18 01:00:00,100 ERROR apps.x boom\n")
         self.collector._normalize(b"Traceback (most recent call last):\n")
@@ -584,49 +554,6 @@ class NormalizationTests(SimpleTestCase):
         self.assertEqual(
             out,
             "2026-08-18 13:00:00,000 +1200 DEBUG uwsgi.requests Worker ID: 3 GET 200 / 4ms\n",
-        )
-
-    def test_postgres_zone_token_is_honoured_over_the_container_zone(self):
-        # Postgres carries its own log_timezone; reading an NZST row as UTC dates it +12h.
-        self.collector._container_zone = timezone.utc
-        out = self.norm(b"2026-08-21 21:35:01.033 NZST [176] LOG:  listening\n")
-        self.assertEqual(
-            out,
-            "2026-08-21 21:35:01,033 +1200 INFO postgres [176] LOG:  listening\n",
-        )
-
-    def test_postgres_zone_token_follows_daylight_saving(self):
-        self.collector._container_zone = timezone.utc
-        out = self.norm(b"2026-01-15 21:35:01.033 NZDT [176] LOG:  midsummer\n")
-        self.assertEqual(
-            out,
-            "2026-01-15 21:35:01,033 +1300 INFO postgres [176] LOG:  midsummer\n",
-        )
-
-    def test_postgres_zone_token_matches_the_env_declared_zone(self):
-        # Postgres names its own zone, so the instant survives a UTC display.
-        self.collector._display_zone = timezone.utc
-        self.collector._container_zone = timezone.utc
-        self.collector._pid1_zone = ZoneInfo("Pacific/Auckland")
-        out = self.norm(b"2026-08-21 21:35:01.033 NZST [176] LOG:  listening\n")
-        self.assertEqual(
-            out,
-            "2026-08-21 09:35:01,033 INFO postgres [176] LOG:  listening\n",
-        )
-
-    def test_postgres_unknown_zone_token_falls_back_to_the_container_zone(self):
-        self.collector._container_zone = timezone.utc
-        out = self.norm(b"2026-08-21 09:35:01.033 XYZ [176] LOG:  listening\n")
-        self.assertEqual(
-            out,
-            "2026-08-21 21:35:01,033 +1200 INFO postgres [176] LOG:  listening\n",
-        )
-
-    def test_postgres_utc_token_is_honoured_over_container_zone(self):
-        self.collector._container_zone = ZoneInfo("Pacific/Auckland")
-        out = self.norm(b"2026-08-18 01:00:00.359 UTC [214] LOG:  starting\n")
-        self.assertEqual(
-            out, "2026-08-18 13:00:00,359 +1200 INFO postgres [214] LOG:  starting\n"
         )
 
     def test_continuation_lines_pass_through(self):

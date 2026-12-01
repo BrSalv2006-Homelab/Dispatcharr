@@ -1126,41 +1126,8 @@ def _xc_fetch_priority_distinct_relations(
     value_fields,
     order_by_name_field,
 ):
-    """
-    Return one row dict per distinct content ID (highest account priority wins).
-
-    On PostgreSQL, dedupe on narrow relation rows first, then fetch display
-    columns via values() (no ORM model instantiation). That avoids sorting
-    wide joined rows during DISTINCT ON and reduces parallel worker /dev/shm
-    pressure in Docker.
-    """
-    from django.db import connection, transaction
-
+    """Return one row dict per distinct content ID (highest account priority wins)."""
     narrow_qs = manager.filter(**rel_filters)
-
-    def _fetch_by_ids(ids):
-        return list(
-            _xc_annotate_relation_artwork(manager.filter(pk__in=ids))
-            .values(*value_fields)
-            .order_by(Lower(order_by_name_field))
-        )
-
-    if connection.vendor == 'postgresql':
-        winning_ids_qs = (
-            narrow_qs
-            .order_by(distinct_field, '-m3u_account__priority', 'id')
-            .distinct(distinct_field)
-            .values('pk')
-        )
-        with transaction.atomic():
-            # Optional: disable parallel gather for this DISTINCT ON query if Docker
-            # /dev/shm pressure causes worker OOM on very large VOD libraries.
-            #with connection.cursor() as cursor:
-            #    cursor.execute("SET LOCAL max_parallel_workers_per_gather = 0")
-            winning_ids = list(winning_ids_qs.values_list('pk', flat=True))
-            if not winning_ids:
-                return []
-            return _fetch_by_ids(winning_ids)
 
     seen = {}
     for row in _xc_annotate_relation_artwork(narrow_qs).values(*value_fields).order_by(

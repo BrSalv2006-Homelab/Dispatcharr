@@ -339,7 +339,7 @@ _CACHE_BACKEND_ERROR = object()
 _GROUP_CACHE_ERROR_LOG_INTERVAL_SECONDS = 60
 _last_group_cache_error_log_at = 0.0
 
-# Opt out of the settings Redis cache and read Postgres instead. The AIO
+# Opt out of the settings Redis cache and read the DB directly. The AIO
 # entrypoint sets this for migrate (Redis is not up yet); other callers can
 # set it whenever they need the same bypass.
 _SKIP_REDIS_CACHE_ENV = "DISPATCHARR_SKIP_REDIS_CACHE"
@@ -355,7 +355,7 @@ def _skip_redis_cache():
 
 
 def _log_group_cache_backend_error(operation, key, exc):
-    """Warn when settings cache degrades to Postgres (throttled)."""
+    """Warn when settings cache degrades to SQLite (throttled)."""
     global _last_group_cache_error_log_at
 
     now = time.time()
@@ -363,7 +363,7 @@ def _log_group_cache_backend_error(operation, key, exc):
         return
     _last_group_cache_error_log_at = now
     logger.warning(
-        "CoreSettings group cache %s failed for %s (%s: %s); falling back to Postgres",
+        "CoreSettings group cache %s failed for %s (%s: %s); falling back to SQLite",
         operation,
         key,
         type(exc).__name__,
@@ -475,7 +475,7 @@ class CoreSettings(models.Model):
 
     @classmethod
     def _load_group_value(cls, key, defaults):
-        """Read a settings group from Postgres (no cache)."""
+        """Read a settings group from SQLite (no cache)."""
         try:
             value = cls.objects.get(key=key).value or defaults
             if not isinstance(value, dict):
@@ -490,8 +490,8 @@ class CoreSettings(models.Model):
         """Get a settings group, returning defaults if not found.
 
         Results are cached in Redis so hot paths (proxy, XC, catchup) do not
-        hit Postgres on every client request. If Redis is down (for example
-        during AIO first-boot migrate), reads fall through to Postgres and
+        hit SQLite on every client request. If Redis is down (for example
+        during AIO first-boot migrate), reads fall through to SQLite and
         skip cache fill so a flapping backend cannot re-poison Redis after
         invalidate. Mutations go through ``save`` / ``_update_group``, which
         invalidate via CoreSettings post_save / post_delete signals.
@@ -557,7 +557,7 @@ class CoreSettings(models.Model):
 
     @classmethod
     def _load_default_user_agent_string(cls):
-        """Resolve the default User-Agent string from Postgres (no string cache)."""
+        """Resolve the default User-Agent string from SQLite (no string cache)."""
         from core.utils import dispatcharr_user_agent
 
         fallback = dispatcharr_user_agent()
@@ -627,7 +627,7 @@ class CoreSettings(models.Model):
 
     @classmethod
     def _load_redirect_stream_profile_id(cls):
-        """Resolve the locked Redirect StreamProfile id from Postgres (no cache)."""
+        """Resolve the locked Redirect StreamProfile id from SQLite (no cache)."""
         return (
             StreamProfile.objects.filter(
                 name=REDIRECT_PROFILE_NAME, locked=True

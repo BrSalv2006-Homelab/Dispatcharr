@@ -2184,80 +2184,10 @@ def parse_programs_for_tvg_id(epg_id, force=False, _defer_retry=0):
         _decr_source_tvg_parse_count(source_id)
 
 
-_EPG_PROGRAM_STAGING_TABLE = 'epg_program_staging'
 # Parse batches bound Python memory during XML iterparse; swap batches bound each
 # DELETE/INSERT statement inside the single atomic swap transaction.
 _EPG_PARSE_BATCH_SIZE = 2500
 _EPG_SWAP_BATCH_SIZE = 5000
-
-
-def _epg_program_staging_supported():
-    return connection.vendor == 'postgresql'
-
-
-def _prepare_epg_program_staging_table():
-    """Create/truncate a session-scoped temp table for streaming EPG programme inserts."""
-    if not _epg_program_staging_supported():
-        return False
-
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f"""
-            CREATE TEMP TABLE IF NOT EXISTS {_EPG_PROGRAM_STAGING_TABLE} (
-                epg_id bigint NOT NULL,
-                start_time timestamptz NOT NULL,
-                end_time timestamptz NOT NULL,
-                title varchar(255) NOT NULL,
-                sub_title text,
-                description text,
-                tvg_id varchar(255),
-                custom_properties jsonb
-            ) ON COMMIT PRESERVE ROWS
-            """
-        )
-        cursor.execute(f"TRUNCATE {_EPG_PROGRAM_STAGING_TABLE}")
-    return True
-
-
-def _clear_epg_program_staging_table():
-    if not _epg_program_staging_supported():
-        return
-    with connection.cursor() as cursor:
-        cursor.execute(f"TRUNCATE {_EPG_PROGRAM_STAGING_TABLE}")
-
-
-def _flush_epg_program_staging_batch(programs_batch):
-    """Insert a batch of unsaved ProgramData rows into the session staging table."""
-    if not programs_batch or not _epg_program_staging_supported():
-        return
-
-    values_sql = []
-    params = []
-    for program in programs_batch:
-        values_sql.append("(%s, %s, %s, %s, %s, %s, %s, %s)")
-        custom_properties = program.custom_properties
-        if custom_properties is not None and not isinstance(custom_properties, str):
-            custom_properties = json.dumps(custom_properties)
-        params.extend([
-            program.epg_id,
-            program.start_time,
-            program.end_time,
-            program.title,
-            program.sub_title,
-            program.description,
-            program.tvg_id,
-            custom_properties,
-        ])
-
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f"""
-            INSERT INTO {_EPG_PROGRAM_STAGING_TABLE} (
-                epg_id, start_time, end_time, title, sub_title, description, tvg_id, custom_properties
-            ) VALUES {', '.join(values_sql)}
-            """,
-            params,
-        )
 
 
 def _epg_ids_mapped_to_channels(epg_source):
@@ -2312,145 +2242,14 @@ def _dispatch_late_mapped_epg_parses(epg_source, bulk_parsed_epg_ids):
     return dispatch_program_refresh_for_epg_ids(missed_epg_ids)
 
 
-def _swap_staged_epg_programs(mapped_epg_ids, epg_source, batch_size=_EPG_SWAP_BATCH_SIZE):
-    """
-    Atomically replace mapped programme rows with staged data.
-    Must be called inside transaction.atomic().
-
-    Per staged epg_id, stored rows are deleted when they ended before the
-    retention cutoff or end after the first staged start (see
-    epg_first_start). An epg_id with nothing staged this cycle keeps its rows
-    untouched, same as the single-channel path: an empty result usually means
-    an upstream/parse hiccup, not an empty guide. Such an epg_id also skips
-    the cutoff prune until it shows up in a later pull. mapped_epg_ids is used
-    defensively to ignore staged rows for an epg_id that isn't mapped.
-
-    Staged rows are moved in batches (DELETE ... RETURNING + INSERT) so Postgres
-    does not need to materialize the entire catalogue in one statement.
-    """
-    if not _epg_program_staging_supported():
-        raise RuntimeError('_swap_staged_epg_programs requires PostgreSQL staging support')
-
-    with connection.cursor() as cursor:
-        cursor.execute("SET LOCAL statement_timeout = '10min'")
-
-    with connection.cursor() as cursor:
-        cursor.execute(f"SELECT DISTINCT epg_id FROM {_EPG_PROGRAM_STAGING_TABLE}")
-        mapped = set(mapped_epg_ids)
-        staged_epg_ids = [row[0] for row in cursor.fetchall() if row[0] in mapped]
-
-    cutoffs = epg_retention_cutoffs(staged_epg_ids)
-
-    # Same rule as epg_first_start, in SQL: first_start is the earliest staged
-    # start at or after the cutoff (among rows ending at or after it), and
-    # NULL when there is none.
-    program_table = ProgramData._meta.db_table
-    deleted_count = 0
-    range_batch_size = 1000
-    for i in range(0, len(staged_epg_ids), range_batch_size):
-        chunk = staged_epg_ids[i:i + range_batch_size]
-        values_sql = ", ".join(["(%s, %s)"] * len(chunk))
-        params = []
-        for epg_id in chunk:
-            params.extend([epg_id, cutoffs[epg_id]])
-        with connection.cursor() as cursor:
-            cursor.execute(
-                f"""
-                WITH cutoffs (epg_id, cutoff) AS (
-                    VALUES {values_sql}
-                ),
-                firsts AS (
-                    SELECT c.epg_id, c.cutoff, MIN(s.start_time) AS first_start
-                    FROM cutoffs c
-                    LEFT JOIN {_EPG_PROGRAM_STAGING_TABLE} s
-                      ON s.epg_id = c.epg_id
-                     AND s.start_time >= c.cutoff
-                     AND s.end_time >= c.cutoff
-                    GROUP BY c.epg_id, c.cutoff
-                )
-                DELETE FROM {program_table} pd
-                USING firsts f
-                WHERE pd.epg_id = f.epg_id
-                  AND (pd.end_time < f.cutoff OR pd.end_time > f.first_start)
-                """,
-                params,
-            )
-            deleted_count += cursor.rowcount
-            # Do not insert a staged row that already ended before the cutoff.
-            # Also drop a staged row that starts before the cutoff when a stored
-            # row with that start is still present: that stored row ended at or
-            # before first_start and was kept. A spanning row that ended after
-            # first_start was deleted above, so the staged copy is inserted.
-            cursor.execute(
-                f"""
-                WITH cutoffs (epg_id, cutoff) AS (
-                    VALUES {values_sql}
-                )
-                DELETE FROM {_EPG_PROGRAM_STAGING_TABLE} s
-                USING cutoffs c
-                WHERE s.epg_id = c.epg_id
-                  AND (
-                    s.end_time < c.cutoff
-                    OR (
-                      s.start_time < c.cutoff
-                      AND EXISTS (
-                        SELECT 1 FROM {program_table} pd
-                        WHERE pd.epg_id = s.epg_id AND pd.start_time = s.start_time
-                      )
-                    )
-                  )
-                """,
-                params,
-            )
-
-    logger.debug(f"Deleted {deleted_count} existing programs")
-
-    _delete_orphaned_epg_programs(epg_source)
-
-    total_inserted = 0
-    while True:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                f"""
-                WITH moved AS (
-                    DELETE FROM {_EPG_PROGRAM_STAGING_TABLE}
-                    WHERE ctid IN (
-                        SELECT ctid FROM {_EPG_PROGRAM_STAGING_TABLE} LIMIT %s
-                    )
-                    RETURNING
-                        epg_id, start_time, end_time, title, sub_title,
-                        description, tvg_id, custom_properties
-                )
-                INSERT INTO {program_table} (
-                    epg_id, start_time, end_time, title, sub_title,
-                    description, tvg_id, custom_properties
-                )
-                SELECT
-                    epg_id, start_time, end_time, title, sub_title,
-                    description, tvg_id, custom_properties
-                FROM moved
-                """,
-                [batch_size],
-            )
-            moved_count = cursor.rowcount
-        if moved_count == 0:
-            break
-        total_inserted += moved_count
-
-    logger.debug(f"Inserted {total_inserted} staged programs in batches of {batch_size}")
-
-    return deleted_count
-
-
 def _swap_parsed_epg_programs(mapped_epg_ids, epg_source, programs_to_create, batch_size=_EPG_SWAP_BATCH_SIZE):
     """
-    SQLite/dev fallback: atomic scoped delete + bulk insert from an in-memory batch list.
+    Atomic scoped delete + bulk insert from an in-memory batch list.
 
-    Same rule as _swap_staged_epg_programs: per mapped epg_id in this batch,
-    stored rows are deleted when they ended before the retention cutoff or end
-    after the batch's first start (see epg_first_start). An epg_id with no rows
-    in this batch is left untouched. Rows for an epg_id that is not mapped are
-    ignored.
+    Per mapped epg_id in this batch, stored rows are deleted when they ended
+    before the retention cutoff or end after the batch's first start (see
+    epg_first_start). An epg_id with no rows in this batch is left untouched.
+    Rows for an epg_id that is not mapped are ignored.
     """
     with transaction.atomic():
         mapped = set(mapped_epg_ids)
@@ -2632,9 +2431,6 @@ def parse_programs_for_source(epg_source, tvg_id=None):
         send_epg_update(epg_source.id, "parsing_programs", 10, message="Parsing programs...")
 
         try:
-            staging_prepared = _prepare_epg_program_staging_table()
-            use_staging = staging_prepared
-
             logger.debug(f"Opening file for streaming parse: {file_path}")
             source_file = _open_xmltv_file(file_path)
             try:
@@ -2706,12 +2502,8 @@ def parse_programs_for_source(epg_source, tvg_id=None):
                         clear_element(elem)
 
                         if len(programs_batch) >= parse_batch_size:
-                            if use_staging:
-                                _flush_epg_program_staging_batch(programs_batch)
-                                programs_batch = []
-                            else:
-                                programs_accumulator.extend(programs_batch)
-                                programs_batch = []
+                            programs_accumulator.extend(programs_batch)
+                            programs_batch = []
 
                         if total_programs - last_progress_update >= 5000:
                             last_progress_update = total_programs
@@ -2737,10 +2529,7 @@ def parse_programs_for_source(epg_source, tvg_id=None):
                         continue
 
                 if programs_batch:
-                    if use_staging:
-                        _flush_epg_program_staging_batch(programs_batch)
-                    else:
-                        programs_accumulator.extend(programs_batch)
+                    programs_accumulator.extend(programs_batch)
                     programs_batch = []
             finally:
                 if source_file:
@@ -2749,16 +2538,10 @@ def parse_programs_for_source(epg_source, tvg_id=None):
 
             try:
                 send_epg_update(epg_source.id, "parsing_programs", 90, message="Updating database...")
-                if use_staging:
-                    with transaction.atomic():
-                        deleted_count = _swap_staged_epg_programs(
-                            mapped_epg_ids, epg_source, batch_size=swap_batch_size
-                        )
-                else:
-                    deleted_count = _swap_parsed_epg_programs(
-                        mapped_epg_ids, epg_source, programs_accumulator, batch_size=swap_batch_size
-                    )
-                    programs_accumulator = []
+                deleted_count = _swap_parsed_epg_programs(
+                    mapped_epg_ids, epg_source, programs_accumulator, batch_size=swap_batch_size
+                )
+                programs_accumulator = []
 
                 logger.info(
                     f"Atomic update complete: deleted {deleted_count}, inserted {total_programs} programs"
@@ -2808,11 +2591,6 @@ def parse_programs_for_source(epg_source, tvg_id=None):
         finally:
             programs_batch = None
             programs_accumulator = None
-            if staging_prepared:
-                try:
-                    _clear_epg_program_staging_table()
-                except Exception:
-                    pass
             gc.collect()
 
         # Count channels that actually got programs

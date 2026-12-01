@@ -135,7 +135,7 @@ class M3UAccount(models.Model):
         """Return the account-assigned UserAgent model, or None for system default.
 
         Returns None when this account has no User-Agent of its own so callers
-        do not pay a Postgres hit for the system default row. For outbound
+        do not pay a DB hit for the system default row. For outbound
         HTTP headers and XC clients, use ``get_user_agent_string()``, which
         resolves the Redis-cached system default when needed.
         """

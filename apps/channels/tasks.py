@@ -212,18 +212,14 @@ def _db_retry(
             time.sleep(wait)
 
 
-# PostgreSQL btree index has a limit of ~2704 bytes (1/3 of 8KB page size).
+# Cap logo URLs at 2048 bytes to avoid oversized index entries.
 # Use 2000 bytes as a conservative maximum for the uniquely indexed value.
 def validate_logo_url(logo_url, max_length=2000, context=None):
     """
     Fast validation for logo URLs during bulk creation.
-    Returns None if URL is too long (would exceed PostgreSQL btree index limit),
+    Returns None if URL is too long (> max_length),
     original URL otherwise. Optional context identifies the owning object in
     warnings without logging any part of the URL.
-
-    PostgreSQL btree indexes have a maximum size of ~2704 bytes. URLs longer than
-    this cannot be indexed and would cause database errors. These are typically
-    base64-encoded images embedded in URLs.
     """
     if not logo_url:
         return logo_url
@@ -3935,7 +3931,7 @@ def bulk_create_channels_from_streams(self, stream_ids, channel_profile_ids=None
                     # Store profile IDs for this channel
                     profile_map.append(channel_profile_ids)
 
-                    # Handle logo - validate URL length to avoid PostgreSQL btree index errors
+                    # Handle logo - validate URL length
                     validated_logo_url = validate_logo_url(stream.logo_url) if stream.logo_url else None
                     if validated_logo_url:
                         logos_to_create.append(

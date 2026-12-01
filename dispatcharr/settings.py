@@ -6,7 +6,6 @@ from datetime import timedelta
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
-from dispatcharr.db.process_label import db_application_name, uses_geventpool_database_backend
 from dispatcharr.startup_log import configure_early_logging, startup_log
 
 
@@ -171,14 +170,7 @@ EPG_ENABLE_MEMORY_MONITORING = True  # Whether to monitor memory usage during pr
 XC_PROFILE_REFRESH_DELAY = float(os.environ.get('XC_PROFILE_REFRESH_DELAY', '2.5'))  # seconds between profile refreshes
 
 # Database optimization settings
-DATABASE_STATEMENT_TIMEOUT = 300  # Seconds before timing out long-running queries
-DATABASE_CONN_MAX_AGE = 0  # geventpool intercepts close(); pool handles reuse
-# Pooled connections are closed and replaced after this many seconds (per worker).
-# psycopg3 cache grows on long-lived handles; rotating bounds RAM without recycling
-# uWSGI workers (which would interrupt live streams). Reuse within the window keeps
-# the warm-pool performance win over opening a new TCP session every request.
-# Override via DATABASE_POOL_CONN_MAX_LIFETIME; set 0 to disable. Default 600 (10 min).
-DATABASE_POOL_CONN_MAX_LIFETIME = int(os.environ.get("DATABASE_POOL_CONN_MAX_LIFETIME", "600"))
+DATABASE_CONN_MAX_AGE = 0
 
 # Disable atomic requests for performance-sensitive views
 ATOMIC_REQUESTS = False

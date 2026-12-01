@@ -111,7 +111,7 @@ log_line() {
     echo "$(date '+%Y-%m-%d %H:%M:%S,000 %z') $1 entrypoint $2"
 }
 
-export POSTGRES_USER=${POSTGRES_USER:-dispatch}
+export DISPATCHARR_USER=${DISPATCHARR_USER:-dispatch}
 export DB_ENGINE="sqlite"
 export DISPATCHARR_ENV="aio"
 export REDIS_HOST=${REDIS_HOST:-localhost}
@@ -187,40 +187,22 @@ DISPATCHARR_TIME_ZONE=${DISPATCHARR_TIME_ZONE:-${TZ:-UTC}}
 
 echo "Environment DISPATCHARR_TIME_ZONE set to: '${DISPATCHARR_TIME_ZONE}'"
 
-# Translate Dispatcharr POSTGRES_SSL_* env vars into libpq-recognized PGSSL*
-# env vars. Called once before any external PostgreSQL connection; all child
-# processes (psql, pg_dump, pg_isready, createdb, dropdb) inherit these
-# automatically. No-op when POSTGRES_SSL is not "true".
-setup_pg_ssl_env() {
-    if [ "${POSTGRES_SSL:-false}" != "true" ]; then
-        return 0
-    fi
-    export PGSSLMODE="${POSTGRES_SSL_MODE:-verify-full}"
-    if [ -n "${POSTGRES_SSL_CA_CERT:-}" ]; then export PGSSLROOTCERT="$POSTGRES_SSL_CA_CERT"; fi
-    if [ -n "${POSTGRES_SSL_CERT:-}" ];    then export PGSSLCERT="$POSTGRES_SSL_CERT"; fi
-    if [ -n "${POSTGRES_SSL_KEY:-}" ];     then export PGSSLKEY="$POSTGRES_SSL_KEY"; fi
-}
-
-# READ-ONLY - don't let users change these
-export POSTGRES_DIR=/data/db
-
 # Global variables, stored so other users inherit them.
 # Rewritten every startup so that container restarts with changed env vars
 # pick up the new values (not stale ones from a previous run).
 # Define all variables to process
 variables=(
     PATH VIRTUAL_ENV DB_ENGINE
-    POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD POSTGRES_HOST POSTGRES_PORT
+    DISPATCHARR_USER
     DISPATCHARR_ENV DISPATCHARR_LOG_LEVEL
-    REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD REDIS_USER REDIS_IDLE_TIMEOUT REDIS_MAX_CONNECTIONS POSTGRES_DIR DISPATCHARR_PORT
+    REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD REDIS_USER REDIS_IDLE_TIMEOUT REDIS_MAX_CONNECTIONS DISPATCHARR_PORT
     DISPATCHARR_VERSION DISPATCHARR_TIMESTAMP
     CELERY_NICE_LEVEL UWSGI_NICE_LEVEL CELERY_MAX_WORKERS CELERY_MIN_WORKERS UWSGI_WORKERS
     DJANGO_SECRET_KEY DISPATCHARR_TIME_ZONE
 )
 
 # Optional variables, only propagate when set to avoid noisy warnings
-for _opt_var in POSTGRES_SSL POSTGRES_SSL_MODE POSTGRES_SSL_CA_CERT POSTGRES_SSL_CERT POSTGRES_SSL_KEY \
-                REDIS_SSL REDIS_SSL_VERIFY REDIS_SSL_CA_CERT REDIS_SSL_CERT REDIS_SSL_KEY \
+for _opt_var in REDIS_SSL REDIS_SSL_VERIFY REDIS_SSL_CA_CERT REDIS_SSL_CERT REDIS_SSL_KEY \
                 DISPATCHARR_SETUP_ALLOWED_IP DISPATCHARR_TRUSTED_PROXIES \
                 DJANGO_SETTINGS_MODULE PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE \
                 DISPATCHARR_DEBUG DISPATCHARR_ENABLE_IP_LOOKUP LIBVA_DRIVER_NAME LIBVA_DRIVERS_PATH \
@@ -285,7 +267,7 @@ chown "$PUID:$PGID" "$LOG_FILE_DIR" "$LOG_FILE_DIR"/config \
     "$LOG_FILE_DIR"/dispatcharr.log.[0-9]* 2>/dev/null || true
 exec 3>&1
 exec > >({ supervise_log_collector \
-    "$POSTGRES_USER" "$VIRTUAL_ENV/bin/python" "$LOG_FILE_DIR"; } >&3 2>&3) 2>&1
+    "$DISPATCHARR_USER" "$VIRTUAL_ENV/bin/python" "$LOG_FILE_DIR"; } >&3 2>&3) 2>&1
 
 echo "Starting init process..."
 . /app/docker/init/03-init-dispatcharr.sh
@@ -296,8 +278,8 @@ nginx_pid=$(pgrep nginx | sort | head -n1)
 echo "✅ nginx started with PID $nginx_pid"
 if [ -n "$nginx_pid" ]; then pids+=("$nginx_pid"); pid_names[$nginx_pid]="nginx"; fi
 
-su - "$POSTGRES_USER" -c "cd /app && DISPATCHARR_SKIP_REDIS_CACHE=1 python manage.py migrate --noinput"
-su - "$POSTGRES_USER" -c "cd /app && python manage.py collectstatic --noinput"
+su - "$DISPATCHARR_USER" -c "cd /app && DISPATCHARR_SKIP_REDIS_CACHE=1 python manage.py migrate --noinput"
+su - "$DISPATCHARR_USER" -c "cd /app && python manage.py collectstatic --noinput"
 
 echo "🚀 Starting uwsgi in production mode..."
 uwsgi_args="--ini /app/docker/uwsgi.ini"
@@ -310,7 +292,7 @@ fi
 # Launch uwsgi (UWSGI_NICE_LEVEL, default 0). su -/pam_limits resets soft nofile
 # to 1024; raise it inside the session. Guarded so a bad value cannot abort set -e.
 DISPATCHARR_NOFILE="${DISPATCHARR_NOFILE:-65536}"
-nice -n "$UWSGI_NICE_LEVEL" su - "$POSTGRES_USER" -c "ulimit -n $DISPATCHARR_NOFILE 2>/dev/null || true; cd /app && exec $VIRTUAL_ENV/bin/uwsgi $uwsgi_args" & uwsgi_pid=$!
+nice -n "$UWSGI_NICE_LEVEL" su - "$DISPATCHARR_USER" -c "ulimit -n $DISPATCHARR_NOFILE 2>/dev/null || true; cd /app && exec $VIRTUAL_ENV/bin/uwsgi $uwsgi_args" & uwsgi_pid=$!
 echo "✅ uwsgi started with PID $uwsgi_pid (nice $UWSGI_NICE_LEVEL, nofile $DISPATCHARR_NOFILE)"
 pids+=("$uwsgi_pid"); pid_names[$uwsgi_pid]="uwsgi"
 

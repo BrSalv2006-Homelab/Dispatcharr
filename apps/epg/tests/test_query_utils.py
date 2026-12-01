@@ -302,8 +302,8 @@ class ParseTextQueryOtherModesTests(SimpleTestCase):
         )
 
 
-class RegexExtensionPostgresTests(TestCase):
-    """Patterns that used to fail in the database are valid once groups stay intact."""
+class RegexExtensionTests(TestCase):
+    """Patterns with regex groups work properly against the database."""
 
     TITLES = frozenset((
         'Devils at the Garden',
