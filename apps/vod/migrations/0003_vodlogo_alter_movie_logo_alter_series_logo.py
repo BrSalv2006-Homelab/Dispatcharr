@@ -4,6 +4,43 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
+def drop_vod_logo_fks_if_postgres(apps, schema_editor):
+    """Drop Movie/Series logo FK constraints on PostgreSQL before remapping IDs."""
+    if schema_editor.connection.vendor != 'postgresql':
+        return
+    with schema_editor.connection.cursor() as cursor:
+        cursor.execute("""
+            DO $$
+            DECLARE
+                constraint_name text;
+            BEGIN
+                SELECT conname INTO constraint_name
+                FROM pg_constraint
+                WHERE conrelid = 'vod_movie'::regclass
+                AND conname LIKE '%logo_id%fk%';
+
+                IF constraint_name IS NOT NULL THEN
+                    EXECUTE 'ALTER TABLE vod_movie DROP CONSTRAINT ' || constraint_name;
+                END IF;
+            END $$;
+        """)
+        cursor.execute("""
+            DO $$
+            DECLARE
+                constraint_name text;
+            BEGIN
+                SELECT conname INTO constraint_name
+                FROM pg_constraint
+                WHERE conrelid = 'vod_series'::regclass
+                AND conname LIKE '%logo_id%fk%';
+
+                IF constraint_name IS NOT NULL THEN
+                    EXECUTE 'ALTER TABLE vod_series DROP CONSTRAINT ' || constraint_name;
+                END IF;
+            END $$;
+        """)
+
+
 def migrate_vod_logos_forward(apps, schema_editor):
     """
     Migrate VOD logos from the Logo table to the new VODLogo table.
@@ -11,6 +48,36 @@ def migrate_vod_logos_forward(apps, schema_editor):
     Uses pure SQL for maximum performance.
     """
     from django.db import connection
+
+    if connection.vendor != 'postgresql':
+        Logo = apps.get_model('dispatcharr_channels', 'Logo')
+        VODLogo = apps.get_model('vod', 'VODLogo')
+        Movie = apps.get_model('vod', 'Movie')
+        Series = apps.get_model('vod', 'Series')
+
+        used_logo_ids = set(
+            Movie.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
+        ) | set(
+            Series.objects.filter(logo_id__isnull=False).values_list('logo_id', flat=True)
+        )
+        if not used_logo_ids:
+            return
+
+        logo_map = {}
+        for logo in Logo.objects.filter(id__in=used_logo_ids).iterator():
+            vod_logo, _ = VODLogo.objects.get_or_create(
+                url=logo.url, defaults={'name': logo.name}
+            )
+            logo_map[logo.id] = vod_logo.id
+
+        connection.disable_constraint_checking()
+        try:
+            for old_id, new_id in logo_map.items():
+                Movie.objects.filter(logo_id=old_id).update(logo_id=new_id)
+                Series.objects.filter(logo_id=old_id).update(logo_id=new_id)
+        finally:
+            connection.enable_constraint_checking()
+        return
 
     print("\n" + "="*80)
     print("Starting VOD logo migration...")
@@ -200,49 +267,8 @@ class Migration(migrations.Migration):
             },
         ),
 
-        # Step 2: Remove foreign key constraints temporarily (so we can change the IDs)
-        # We need to find and drop the actual constraint names dynamically
-        migrations.RunSQL(
-            sql=[
-                # Drop movie logo constraint (find it dynamically)
-                """
-                DO $$
-                DECLARE
-                    constraint_name text;
-                BEGIN
-                    SELECT conname INTO constraint_name
-                    FROM pg_constraint
-                    WHERE conrelid = 'vod_movie'::regclass
-                    AND conname LIKE '%logo_id%fk%';
-
-                    IF constraint_name IS NOT NULL THEN
-                        EXECUTE 'ALTER TABLE vod_movie DROP CONSTRAINT ' || constraint_name;
-                    END IF;
-                END $$;
-                """,
-                # Drop series logo constraint (find it dynamically)
-                """
-                DO $$
-                DECLARE
-                    constraint_name text;
-                BEGIN
-                    SELECT conname INTO constraint_name
-                    FROM pg_constraint
-                    WHERE conrelid = 'vod_series'::regclass
-                    AND conname LIKE '%logo_id%fk%';
-
-                    IF constraint_name IS NOT NULL THEN
-                        EXECUTE 'ALTER TABLE vod_series DROP CONSTRAINT ' || constraint_name;
-                    END IF;
-                END $$;
-                """,
-            ],
-            reverse_sql=[
-                # The AlterField operations will recreate the constraints pointing to VODLogo,
-                # so we don't need to manually recreate them in reverse
-                migrations.RunSQL.noop,
-            ],
-        ),
+        # Step 2: Remove foreign key constraints temporarily on PostgreSQL
+        migrations.RunPython(drop_vod_logo_fks_if_postgres, migrations.RunPython.noop),
 
         # Step 3: Migrate the data (this copies logos and updates references)
         migrations.RunPython(migrate_vod_logos_forward, migrate_vod_logos_backward),
