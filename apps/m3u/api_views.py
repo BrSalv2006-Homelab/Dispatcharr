@@ -250,7 +250,7 @@ class M3UAccountViewSet(viewsets.ModelViewSet):
 
                 request.data._mutable = False  # Make the request data immutable again
 
-                if instance.file_path and os.path.exists(instance.file_path):
+                if instance.file_path and instance.file_path != file_path and os.path.exists(instance.file_path):
                     os.remove(instance.file_path)
 
             # Now call super().update() to update the instance

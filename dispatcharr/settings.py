@@ -275,6 +275,7 @@ DATABASES = {
         "NAME": "/data/dispatcharr.db",
         "OPTIONS": {
             "timeout": 30,
+            "transaction_mode": "IMMEDIATE",
             "init_command": (
                 "PRAGMA journal_mode=WAL;"
                 "PRAGMA synchronous=NORMAL;"
