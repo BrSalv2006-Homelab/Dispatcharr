@@ -1,7 +1,7 @@
 # ==============================================================================
 # Stage 1: frontend-builder
 # ==============================================================================
-FROM node:24-slim AS frontend-builder
+FROM node:26-slim AS frontend-builder
 
 WORKDIR /app/frontend
 COPY ./frontend /app/frontend
