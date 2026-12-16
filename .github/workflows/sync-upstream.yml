@@ -1,0 +1,62 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git remote add upstream https://github.com/Dispatcharr/Dispatcharr.git
+          git fetch upstream main
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "Commits behind upstream/main: $BEHIND"
+
+      - name: Merge upstream/main
+        if: steps.fetch.outputs.behind != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge upstream/main --no-edit; then
+            echo "::error::Merge conflict detected when syncing Dispatcharr/Dispatcharr:main into main. Please resolve conflicts manually."
+            git merge --abort
+            exit 1
+          fi
+
+      - name: Verify Python syntax
+        if: steps.fetch.outputs.behind != '0'
+        run: python3 -m compileall -q apps core dispatcharr
+
+      - name: Push synced main
+        if: steps.fetch.outputs.behind != '0'
+        run: |
+          if ! git push origin main; then
+            echo "::error::Failed to push synced main. If upstream modified .github/workflows/*, GITHUB_TOKEN cannot push workflow changes and you will need to sync manually."
+            exit 1
+          fi
+
+      - name: Trigger Docker publish
+        if: steps.fetch.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docker-publish.yml --ref main

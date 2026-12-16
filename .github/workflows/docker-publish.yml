@@ -3,15 +3,21 @@ name: Build and Push ARM64 Image
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 3 * * 0"
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -33,6 +39,11 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Get commit timestamp
+        id: ts
+        run: echo "value=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
 
       - name: Build and push ARM64 image
         uses: docker/build-push-action@v7
@@ -41,9 +52,12 @@ jobs:
           file: ./Dockerfile
           platforms: linux/arm64
           push: true
+          provenance: false
+          sbom: false
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            TIMESTAMP=${{ github.event.head_commit.timestamp }}
+            TIMESTAMP=${{ steps.ts.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
