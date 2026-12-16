@@ -1,55 +1,16 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["Dependabot Verify"]
+    types: [completed]
 
 jobs:
-  verify:
-    if: >-
-      github.actor == 'dependabot[bot]' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-26.04-arm
-    concurrency:
-      group: dependabot-verify-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      workflows_only: ${{ steps.scope.outputs.workflows_only }}
-    steps:
-      - name: Detect workflow-only PR
-        id: scope
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: |
-          ONLY_GH=$(gh pr view "$PR_URL" --json files --jq '[.files[].path | startswith(".github/")] | all')
-          echo "workflows_only=$ONLY_GH" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout PR
-        if: steps.scope.outputs.workflows_only != 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - name: Set up Docker Buildx
-        if: steps.scope.outputs.workflows_only != 'true'
-        uses: docker/setup-buildx-action@v4
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Verify ARM64 Docker build
-        if: steps.scope.outputs.workflows_only != 'true'
-        run: docker buildx build --platform linux/arm64 --load .
-
   merge-and-publish:
-    needs: verify
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-26.04-arm
     concurrency:
       group: dependabot-merge-publish
@@ -60,21 +21,30 @@ jobs:
       packages: write
     steps:
       - name: Approve and merge Dependabot PR
+        id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
+          PR_URL=$(gh pr list --repo "${{ github.repository }}" --head "$HEAD_BRANCH" --state open --json url --jq '.[0].url // empty')
+          if [ -z "$PR_URL" ]; then
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ONLY_GH=$(gh pr view "$PR_URL" --json files --jq '[.files[].path | startswith(".github/")] | all')
+          echo "workflows_only=$ONLY_GH" >> "$GITHUB_OUTPUT"
           gh pr review --approve "$PR_URL"
           gh pr merge --squash --delete-branch "$PR_URL"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout updated main
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         uses: actions/checkout@v7
         with:
           ref: main
 
       - name: Set up Docker Buildx
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         uses: docker/setup-buildx-action@v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -83,7 +53,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -91,7 +61,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract Docker metadata
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -102,12 +72,12 @@ jobs:
             type=sha,prefix=sha-
 
       - name: Get commit timestamp
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         id: ts
         run: echo "value=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
 
       - name: Build and push ARM64 image to GHCR
-        if: needs.verify.outputs.workflows_only != 'true'
+        if: steps.pr.outputs.merged == 'true' && steps.pr.outputs.workflows_only != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -121,4 +91,3 @@ jobs:
           build-args: |
             TIMESTAMP=${{ steps.ts.outputs.value }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
