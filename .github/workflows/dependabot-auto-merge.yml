@@ -9,8 +9,7 @@ jobs:
   merge:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.actor.login == 'dependabot[bot]'
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     concurrency:
       group: dependabot-auto-merge
@@ -25,7 +24,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          PR=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
+          PR=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --author "app/dependabot" --state open --json url --jq '.[0].url // empty')
           [ -z "$PR" ] && exit 0
           gh pr review --approve "$PR"
           gh pr merge --squash --delete-branch "$PR"
