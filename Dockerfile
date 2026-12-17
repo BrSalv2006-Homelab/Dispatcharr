@@ -1,7 +1,7 @@
 # ==============================================================================
 # Stage 1: frontend-builder
 # ==============================================================================
-FROM node:24-slim AS frontend-builder
+FROM node:26-slim AS frontend-builder
 
 WORKDIR /app/frontend
 COPY ./frontend /app/frontend
@@ -23,7 +23,7 @@ ENV VIRTUAL_ENV=/dispatcharrpy
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 
-RUN apt-get update && apt-get install --no-install-recommends -y \
+RUN apt-get update -o Acquire::http::No-Cache=true -o Acquire::Retries=5 && apt-get install --no-install-recommends -y \
     ca-certificates curl build-essential pkg-config \
     libpcre2-dev libxml2-dev libxslt1-dev zlib1g-dev libjpeg-dev libffi-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -62,7 +62,7 @@ ENV VIRTUAL_ENV=/dispatcharrpy
 ENV PATH="/dispatcharrpy/bin:/opt/python/bin:$PATH"
 ENV DB_ENGINE=sqlite
 
-RUN apt-get update && apt-get install --no-install-recommends -y \
+RUN apt-get update -o Acquire::http::No-Cache=true -o Acquire::Retries=5 && apt-get install --no-install-recommends -y \
     ca-certificates curl nginx ffmpeg jq iproute2 procps \
     libpcre2-8-0 libxslt1.1 zlib1g libjpeg-turbo8 tzdata \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
