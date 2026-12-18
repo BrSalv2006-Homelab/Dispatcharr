@@ -126,8 +126,11 @@ class M3UAccountProfileAdmin(admin.ModelAdmin):
         """Display account expiration from custom properties"""
         expiration = obj.get_account_expiration()
         if expiration:
-            from datetime import datetime
-            if expiration < datetime.now():
+            from django.utils import timezone
+            now = timezone.now()
+            if timezone.is_naive(expiration):
+                expiration = timezone.make_aware(expiration, timezone.get_current_timezone())
+            if expiration < now:
                 return format_html(
                     '<span style="color: red;">{}</span>',
                     expiration.strftime('%Y-%m-%d %H:%M')

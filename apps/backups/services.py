@@ -8,6 +8,7 @@ import logging
 import pytz
 
 from django.conf import settings
+from django.db import connections
 from core.models import CoreSettings
 
 logger = logging.getLogger(__name__)
@@ -43,26 +44,39 @@ def _dump_sqlite(output_file: Path) -> None:
 
 
 def _restore_sqlite(dump_file: Path) -> None:
-    """Restore SQLite database by replacing the database file."""
+    """Restore SQLite database safely using SQLite's online backup API."""
+    import sqlite3 as _sqlite3
     logger.info("Restoring SQLite database...")
     db_path = Path(settings.DATABASES["default"]["NAME"])
     backup_current = None
 
+    connections.close_all()
+
     # Backup current database before overwriting
     if db_path.exists():
         backup_current = db_path.with_suffix(".db.bak")
-        shutil.copy2(db_path, backup_current)
+        src_cur = _sqlite3.connect(str(db_path))
+        dst_cur = _sqlite3.connect(str(backup_current))
+        try:
+            src_cur.backup(dst_cur)
+        finally:
+            dst_cur.close()
+            src_cur.close()
         logger.info(f"Backed up current database to {backup_current}")
 
     # Ensure parent directory exists
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # The backup file from _dump_sqlite is a complete SQLite database file
-    # We can simply copy it over the existing database
-    shutil.copy2(dump_file, db_path)
+    # Restore via sqlite3.backup() so WAL/SHM state stays consistent
+    src = _sqlite3.connect(str(dump_file))
+    dst = _sqlite3.connect(str(db_path))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
 
     # Verify the restore worked by checking if the file is a readable SQLite database
-    import sqlite3 as _sqlite3
     try:
         conn = _sqlite3.connect(str(db_path))
         conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -70,9 +84,16 @@ def _restore_sqlite(dump_file: Path) -> None:
     except _sqlite3.DatabaseError as exc:
         logger.error(f"SQLite verification failed: {exc}")
         if backup_current and backup_current.exists():
+            connections.close_all()
+            for suffix in ("-wal", "-shm"):
+                wal_path = Path(f"{db_path}{suffix}")
+                if wal_path.exists():
+                    wal_path.unlink()
             shutil.copy2(backup_current, db_path)
             logger.info("Restored original database from backup")
         raise RuntimeError(f"SQLite restore verification failed: {exc}") from exc
+    finally:
+        connections.close_all()
 
     logger.info("SQLite restore completed successfully")
 
@@ -161,7 +182,10 @@ def _restore_database(temp_path: Path, metadata: dict) -> None:
     """Restore database from backup."""
     db_type = metadata.get("database_type", "sqlite")
     db_file = metadata.get("database_file", "database.sqlite3")
-    dump_file = temp_path / db_file
+    dump_file = (temp_path / db_file).resolve()
+
+    if not dump_file.is_relative_to(temp_path.resolve()):
+        raise ValueError(f"Invalid backup: unsafe database_file path {db_file}")
 
     if not dump_file.exists():
         raise ValueError(f"Invalid backup: missing {db_file}")

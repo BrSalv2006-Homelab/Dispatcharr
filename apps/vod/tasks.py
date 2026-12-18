@@ -414,7 +414,7 @@ def batch_create_categories(categories_data, category_type, account):
 
     # Create missing relations
     logger.debug("Updating category account relations...")
-    M3UVODCategoryRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True)
+    M3UVODCategoryRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True, batch_size=500)
 
     # Delete orphaned category relationships (categories no longer in the M3U source)
     # Exclude "Uncategorized" from cleanup as it's a special category we manage
@@ -636,7 +636,7 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
 
     if logos_to_create:
         try:
-            VODLogo.objects.bulk_create(logos_to_create, ignore_conflicts=True)
+            VODLogo.objects.bulk_create(logos_to_create, ignore_conflicts=True, batch_size=500)
             # Refresh existing_logos with newly created ones
             new_logo_urls = [logo.url for logo in logos_to_create]
             newly_created = {
@@ -808,7 +808,7 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
 
                 # Bulk create only movies that don't exist
                 if movies_actually_created:
-                    Movie.objects.bulk_create(movies_actually_created)
+                    Movie.objects.bulk_create(movies_actually_created, batch_size=500)
 
             # Update existing movies
             if movies_to_update:
@@ -816,7 +816,7 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
                 Movie.objects.bulk_update(movies_to_update, [
                     'description', 'rating', 'genre', 'year', 'tmdb_id', 'imdb_id',
                     'duration_secs', 'is_adult', 'custom_properties'
-                ])
+                ], batch_size=500)
 
                 # Handle logo updates separately to avoid bulk_update issues
                 for movie in movies_to_update:
@@ -835,12 +835,12 @@ def process_movie_batch(account, batch, categories, relations, scan_start_time=N
 
             # All movies now have PKs, safe to bulk create/update relations
             if relations_to_create:
-                M3UMovieRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True)
+                M3UMovieRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True, batch_size=500)
 
             if relations_to_update:
                 M3UMovieRelation.objects.bulk_update(relations_to_update, [
                     'movie', 'category', 'container_extension', 'custom_properties', 'last_seen'
-                ])
+                ], batch_size=500)
 
         logger.info("Movie batch processing completed successfully!")
         return f"Movie batch processed: {len(movies_to_create)} created, {len(movies_to_update)} updated"
@@ -1014,7 +1014,7 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
 
     if logos_to_create:
         try:
-            VODLogo.objects.bulk_create(logos_to_create, ignore_conflicts=True)
+            VODLogo.objects.bulk_create(logos_to_create, ignore_conflicts=True, batch_size=500)
             # Refresh existing_logos with newly created ones
             new_logo_urls = [logo.url for logo in logos_to_create]
             newly_created = {
@@ -1183,7 +1183,7 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
 
                 # Bulk create only series that don't exist
                 if series_actually_created:
-                    Series.objects.bulk_create(series_actually_created)
+                    Series.objects.bulk_create(series_actually_created, batch_size=500)
 
             # Update existing series
             if series_to_update:
@@ -1191,7 +1191,7 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
                 Series.objects.bulk_update(series_to_update, [
                     'description', 'rating', 'genre', 'year', 'tmdb_id', 'imdb_id',
                     'custom_properties'
-                ])
+                ], batch_size=500)
 
                 # Handle logo updates separately to avoid bulk_update issues
                 for series in series_to_update:
@@ -1210,12 +1210,12 @@ def process_series_batch(account, batch, categories, relations, scan_start_time=
 
             # All series now have PKs, safe to bulk create/update relations
             if relations_to_create:
-                M3USeriesRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True)
+                M3USeriesRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True, batch_size=500)
 
             if relations_to_update:
                 M3USeriesRelation.objects.bulk_update(relations_to_update, [
                     'series', 'category', 'custom_properties', 'last_seen'
-                ])
+                ], batch_size=500)
 
         logger.info("Series batch processing completed successfully!")
         return f"Series batch processed: {len(series_to_create)} created, {len(series_to_update)} updated"
@@ -1782,7 +1782,7 @@ def batch_process_episodes(account, series, episodes_data, scan_start_time=None,
     with transaction.atomic():
         # Create new episodes - use ignore_conflicts in case of race conditions
         if episodes_to_create:
-            Episode.objects.bulk_create(episodes_to_create, ignore_conflicts=True)
+            Episode.objects.bulk_create(episodes_to_create, ignore_conflicts=True, batch_size=500)
 
             # Re-fetch the created episodes to get their PKs
             # We need to do this because bulk_create with ignore_conflicts doesn't set PKs
@@ -1823,17 +1823,17 @@ def batch_process_episodes(account, series, episodes_data, scan_start_time=None,
             Episode.objects.bulk_update(episodes_to_update, [
                 'name', 'description', 'air_date', 'rating', 'duration_secs',
                 'tmdb_id', 'imdb_id', 'custom_properties'
-            ])
+            ], batch_size=500)
 
         # Create new episode relations - use ignore_conflicts for stream_id duplicates
         if relations_to_create:
-            M3UEpisodeRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True)
+            M3UEpisodeRelation.objects.bulk_create(relations_to_create, ignore_conflicts=True, batch_size=500)
 
         # Update existing episode relations
         if relations_to_update:
             M3UEpisodeRelation.objects.bulk_update(relations_to_update, [
                 'episode', 'series_relation', 'container_extension', 'custom_properties', 'last_seen'
-            ])
+            ], batch_size=500)
 
         # Delete relations for streams no longer returned by the provider.
         # Scope to this series_relation FK (post-migration rows) plus any legacy NULL rows
@@ -1961,7 +1961,7 @@ def _move_language_relations(relation_model, relations, target, fk_name, *, refe
         if refetch_episodes:
             cp['episodes_fetched'] = False
         rel.custom_properties = cp
-    relation_model.objects.bulk_update(relations, [fk_name, 'custom_properties'])
+    relation_model.objects.bulk_update(relations, [fk_name, 'custom_properties'], batch_size=500)
 
 
 def _language_reconcile_candidate_ids(account, scan_start_time, *, relation_model, fk_name):

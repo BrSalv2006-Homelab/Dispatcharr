@@ -1838,6 +1838,7 @@ class StreamManager:
                         logger.debug(f"Updated m3u profile for channel {self.channel_id} to use profile from stream {stream_id}")
                     else:
                         logger.warning(f"Failed to update stream profile for channel {self.channel_id}")
+                        return False
 
             except Exception as e:
                 logger.error(f"Error updating stream profile for channel {self.channel_id}: {e}")

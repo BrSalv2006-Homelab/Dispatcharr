@@ -124,7 +124,7 @@ def authorize_xc_client(request, username, password, network_key):
         return _xc_credential_failure(request, username)
 
     user = get_xc_user(username)
-    if user is None:
+    if user is None or not user.is_active:
         return _xc_credential_failure(request, username)
 
     # Per-user allowed_networks (and system list again inside the helper).

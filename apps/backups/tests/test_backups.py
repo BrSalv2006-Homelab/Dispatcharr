@@ -204,6 +204,50 @@ class BackupServicesTestCase(TestCase):
 
         self.assertIn('database.sqlite3', str(context.exception))
 
+    @patch('apps.backups.services.get_backup_dir')
+    def test_restore_backup_rejects_path_traversal(self, mock_get_backup_dir):
+        """Test restoring rejects database_file escaping temp extraction dir"""
+        backup_dir = Path(self.temp_backup_dir)
+        mock_get_backup_dir.return_value = backup_dir
+
+        backup_file = backup_dir / "traversal-backup.zip"
+        with ZipFile(backup_file, 'w') as zf:
+            zf.writestr('metadata.json', json.dumps({
+                'version': 2,
+                'database_type': 'sqlite',
+                'database_file': '../outside.sqlite3'
+            }))
+
+        with self.assertRaises(ValueError) as context:
+            services.restore_backup(backup_file)
+
+        self.assertIn('unsafe', str(context.exception).lower())
+
+    def test_dump_and_restore_sqlite_wal_roundtrip(self):
+        """Test real SQLite WAL dump and restore without mocking _dump_sqlite/_restore_sqlite"""
+        import sqlite3
+        db_file = Path(self.temp_backup_dir) / "live.db"
+        dump_file = Path(self.temp_backup_dir) / "dump.sqlite3"
+
+        conn = sqlite3.connect(str(db_file))
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO items (name) VALUES ('before_backup')")
+        conn.commit()
+
+        with patch.dict('apps.backups.services.settings.DATABASES', {'default': {'NAME': str(db_file)}}):
+            services._dump_sqlite(dump_file)
+            conn.execute("INSERT INTO items (name) VALUES ('after_backup')")
+            conn.commit()
+            conn.close()
+
+            services._restore_sqlite(dump_file)
+
+        restored = sqlite3.connect(str(db_file))
+        rows = restored.execute("SELECT name FROM items ORDER BY id").fetchall()
+        restored.close()
+        self.assertEqual(rows, [('before_backup',)])
+
 
 class BackupAPITestCase(TestCase):
     """Test cases for backup API endpoints"""

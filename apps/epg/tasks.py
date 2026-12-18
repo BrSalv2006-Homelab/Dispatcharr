@@ -2187,7 +2187,8 @@ def parse_programs_for_tvg_id(epg_id, force=False, _defer_retry=0):
 # Parse batches bound Python memory during XML iterparse; swap batches bound each
 # DELETE/INSERT statement inside the single atomic swap transaction.
 _EPG_PARSE_BATCH_SIZE = 2500
-_EPG_SWAP_BATCH_SIZE = 5000
+_EPG_SWAP_BATCH_SIZE = 2000
+_EPG_SQLITE_CHUNK_SIZE = 100
 
 
 def _epg_ids_mapped_to_channels(epg_source):
@@ -2216,7 +2217,11 @@ def _delete_orphaned_epg_programs(epg_source):
     )
     if not unmapped_epg_ids:
         return 0
-    orphaned_count = ProgramData.objects.filter(epg_id__in=unmapped_epg_ids).delete()[0]
+    orphaned_count = 0
+    for i in range(0, len(unmapped_epg_ids), 1000):
+        orphaned_count += ProgramData.objects.filter(
+            epg_id__in=unmapped_epg_ids[i:i + 1000]
+        ).delete()[0]
     if orphaned_count > 0:
         logger.info(
             f"Cleaned up {orphaned_count} orphaned programs for "
@@ -2259,7 +2264,7 @@ def _swap_parsed_epg_programs(mapped_epg_ids, epg_source, programs_to_create, ba
             by_epg[program.epg_id].append(program)
 
         cutoffs = epg_retention_cutoffs(by_epg.keys())
-        delete_q = None
+        delete_clauses = []
         for epg_id, epg_programs in by_epg.items():
             cutoff = cutoffs[epg_id]
             kept = (p.start_time for p in epg_programs if p.end_time >= cutoff)
@@ -2267,29 +2272,36 @@ def _swap_parsed_epg_programs(mapped_epg_ids, epg_source, programs_to_create, ba
             rows_q = Q(end_time__lt=cutoff)
             if first_start is not None:
                 rows_q |= Q(end_time__gt=first_start)
-            clause = Q(epg_id=epg_id) & rows_q
-            delete_q = clause if delete_q is None else delete_q | clause
+            delete_clauses.append(Q(epg_id=epg_id) & rows_q)
 
         # Same filters as the single-channel path.
         programs_to_create = [
             p for p in programs_to_create if p.end_time >= cutoffs[p.epg_id]
         ]
 
-        deleted_count = ProgramData.objects.filter(delete_q).delete()[0] if delete_q else 0
+        # Chunk OR-clauses so SQLite never exceeds SQLITE_MAX_EXPR_DEPTH (1000).
+        deleted_count = 0
+        for i in range(0, len(delete_clauses), _EPG_SQLITE_CHUNK_SIZE):
+            batch_q = delete_clauses[i]
+            for clause in delete_clauses[i + 1:i + _EPG_SQLITE_CHUNK_SIZE]:
+                batch_q |= clause
+            deleted_count += ProgramData.objects.filter(batch_q).delete()[0]
         if cutoffs:
             # Same kept-row test as the single-channel path: start before this
             # epg's cutoff and end at or after it.
             earliest_cutoff = min(cutoffs.values())
             latest_cutoff = max(cutoffs.values())
             kept_starts = set()
-            for epg_id, start, end in ProgramData.objects.filter(
-                epg_id__in=list(cutoffs),
-                start_time__lt=latest_cutoff,
-                end_time__gte=earliest_cutoff,
-            ).values_list('epg_id', 'start_time', 'end_time'):
-                cutoff = cutoffs[epg_id]
-                if start < cutoff <= end:
-                    kept_starts.add((epg_id, start))
+            cutoff_ids = list(cutoffs)
+            for i in range(0, len(cutoff_ids), 1000):
+                for epg_id, start, end in ProgramData.objects.filter(
+                    epg_id__in=cutoff_ids[i:i + 1000],
+                    start_time__lt=latest_cutoff,
+                    end_time__gte=earliest_cutoff,
+                ).values_list('epg_id', 'start_time', 'end_time'):
+                    cutoff = cutoffs[epg_id]
+                    if start < cutoff <= end:
+                        kept_starts.add((epg_id, start))
             programs_to_create = [
                 p for p in programs_to_create
                 if p.start_time >= cutoffs[p.epg_id]

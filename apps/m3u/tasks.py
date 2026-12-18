@@ -1282,7 +1282,7 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
         try:
             with transaction.atomic():
                 if streams_to_create:
-                    Stream.objects.bulk_create(streams_to_create, ignore_conflicts=True)
+                    Stream.objects.bulk_create(streams_to_create, ignore_conflicts=True, batch_size=500)
 
                 _bulk_update_stream_refresh_batches(
                     streams_to_update, streams_to_touch, batch_size=150,
@@ -1290,7 +1290,7 @@ def process_xc_category_direct(account_id, batch, groups, hash_keys):
 
                 # Update last_seen for any remaining existing streams that weren't processed
                 if len(existing_streams.keys()) > 0:
-                    Stream.objects.bulk_update(existing_streams.values(), ["last_seen"])
+                    Stream.objects.bulk_update(existing_streams.values(), ["last_seen"], batch_size=500)
         except Exception as e:
             logger.error(f"Bulk operation failed for XC streams: {str(e)}")
 
@@ -1511,7 +1511,7 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
     try:
         with transaction.atomic():
             if streams_to_create:
-                Stream.objects.bulk_create(streams_to_create, ignore_conflicts=True)
+                Stream.objects.bulk_create(streams_to_create, ignore_conflicts=True, batch_size=500)
 
             _bulk_update_stream_refresh_batches(
                 streams_to_update, streams_to_touch, batch_size=200,

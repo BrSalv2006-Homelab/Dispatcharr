@@ -790,7 +790,6 @@ def stream_vod(
     logger.info(f"[VOD-REQUEST] Starting VOD stream request: {content_type}/{content_id}, session: {session_id}, profile: {profile_id}")
     logger.info(f"[VOD-REQUEST] Full request path: {request.get_full_path()}")
     logger.info(f"[VOD-REQUEST] Request method: {request.method}")
-    logger.info(f"[VOD-REQUEST] Request headers: {dict(request.headers)}")
 
     try:
         client_ip, client_user_agent = get_client_info(request)
