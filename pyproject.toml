@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dynamic = ["version"]
 dependencies = [
     # Stay on 6.0.x until django-celery-beat allows Django 6.1 (currently Django<6.1).
-    "Django==6.0.11",
+    "Django==6.1.4",
     "celery[redis]==5.7.0",
     # celery/kombu 5.7 allows redis-py 8; pin the floor so installs do not stay on 6.4.0.
     "redis>=8.0.0,<9",
