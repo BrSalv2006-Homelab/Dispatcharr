@@ -46,7 +46,7 @@
   "devDependencies": {
     "@eslint/js": "^9.21.0",
     "@swc/core": "npm:@swc/wasm@1.16.20",
-    "@swc/wasm": "^1.16.20",
+    "@swc/wasm": "^1.16.32",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.8.0",
     "@testing-library/react": "^16.3.0",
