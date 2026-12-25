@@ -3,6 +3,8 @@ services:
     container_name: dispatcharr
     image: ghcr.io/brsalv2006-homelab/dispatcharr:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - dispatcharr.env
     volumes:

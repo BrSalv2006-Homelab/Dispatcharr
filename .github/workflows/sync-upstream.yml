@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   actions: write
+  issues: write
 
 concurrency:
   group: sync-upstream
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
@@ -33,22 +34,37 @@ jobs:
           echo "Commits behind upstream/main: $BEHIND"
 
       - name: Merge upstream/main
+        id: merge
         if: steps.fetch.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git merge upstream/main --no-edit; then
-            echo "::error::Merge conflict detected when syncing Dispatcharr/Dispatcharr:main into main. Please resolve conflicts manually."
+            echo "::warning::Merge conflict detected when syncing Dispatcharr/Dispatcharr:main into main."
             git merge --abort
-            exit 1
+            ISSUE_TITLE="Upstream sync requires manual merge"
+            EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title --jq "map(select(.title == \"${ISSUE_TITLE}\")) | .[0].number // empty")
+            if [ -z "$EXISTING" ]; then
+              gh issue create \
+                --repo "${{ github.repository }}" \
+                --title "$ISSUE_TITLE" \
+                --body "Automated upstream sync encountered merge conflicts merging \`Dispatcharr/Dispatcharr:main\` into \`main\`. Please resolve the conflicts manually and close this issue once synced."
+            else
+              echo "Issue #${EXISTING} is already open; skipping duplicate creation."
+            fi
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "conflict=false" >> "$GITHUB_OUTPUT"
 
       - name: Verify Python syntax
-        if: steps.fetch.outputs.behind != '0'
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
         run: python3 -m compileall -q apps core dispatcharr
 
       - name: Push synced main
-        if: steps.fetch.outputs.behind != '0'
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
         run: |
           if ! git push origin main; then
             echo "::error::Failed to push synced main. If upstream modified .github/workflows/*, GITHUB_TOKEN cannot push workflow changes and you will need to sync manually."
@@ -56,7 +72,7 @@ jobs:
           fi
 
       - name: Trigger Docker publish
-        if: steps.fetch.outputs.behind != '0'
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run docker-publish.yml --ref main
+        run: gh workflow run docker-publish.yml --repo "${{ github.repository }}" --ref main

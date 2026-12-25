@@ -28,7 +28,7 @@ RUN apt-get update -o Acquire::http::No-Cache=true -o Acquire::Retries=5 && apt-
     libpcre2-dev libxml2-dev libxslt1-dev zlib1g-dev libjpeg-dev libffi-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /bin/
 
 RUN uv python install 3.13
 
@@ -39,9 +39,13 @@ WORKDIR /
 RUN rm -rf /tmp/build
 
 # Build Valkey 8.1.1 with MALLOC=libc (avoids 4 KB jemalloc segfault on Pi 5 16 KB pages)
+ARG VALKEY_VERSION=8.1.1
+ARG VALKEY_SHA256=3355fbd5458d853ab201d2c046ffca9f078000587ccbe9a6c585110f146ad2c5
 RUN mkdir -p /tmp/valkey && \
-    curl -fsSL https://github.com/valkey-io/valkey/archive/refs/tags/8.1.1.tar.gz \
-        | tar -xz --strip-components=1 -C /tmp/valkey && \
+    curl -fsSL "https://github.com/valkey-io/valkey/archive/refs/tags/${VALKEY_VERSION}.tar.gz" -o /tmp/valkey.tar.gz && \
+    echo "${VALKEY_SHA256}  /tmp/valkey.tar.gz" | sha256sum -c - && \
+    tar -xz --strip-components=1 -C /tmp/valkey -f /tmp/valkey.tar.gz && \
+    rm -f /tmp/valkey.tar.gz && \
     cd /tmp/valkey && \
     make -j"$(nproc)" MALLOC=libc USE_SYSTEMD=no && \
     strip src/valkey-server src/valkey-cli && \

@@ -9,7 +9,8 @@ jobs:
   merge:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request'
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     concurrency:
       group: dependabot-auto-merge
@@ -23,9 +24,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          PR=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --author "app/dependabot" --state open --json url --jq '.[0].url // empty')
-          [ -z "$PR" ] && exit 0
+          PR_JSON=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --author "app/dependabot" --state open --json url,headRefOid --jq '.[0] // empty')
+          [ -z "$PR_JSON" ] && exit 0
+          PR=$(echo "$PR_JSON" | jq -r '.url')
+          HEAD_SHA=$(echo "$PR_JSON" | jq -r '.headRefOid')
+          if [ "$HEAD_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::notice::PR head SHA ($HEAD_SHA) does not match verified workflow_run head SHA ($EXPECTED_SHA); skipping auto-merge."
+            exit 0
+          fi
           gh pr review --approve "$PR"
           gh pr merge --squash --delete-branch "$PR"
           gh workflow run docker-publish.yml --repo "${{ github.repository }}" --ref main
