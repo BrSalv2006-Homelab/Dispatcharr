@@ -23,7 +23,7 @@
     "@mantine/form": "~8.0.1",
     "@mantine/hooks": "~8.0.1",
     "@mantine/notifications": "~8.0.1",
-    "@tanstack/react-table": "^8.21.2",
+    "@tanstack/react-table": "^9.3.4",
     "allotment": "^1.20.4",
     "dayjs": "^1.11.13",
     "hls.js": "^1.5.20",
