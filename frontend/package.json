@@ -22,7 +22,7 @@
     "@mantine/dropzone": "~8.0.1",
     "@mantine/form": "~8.0.1",
     "@mantine/hooks": "~8.0.1",
-    "@mantine/notifications": "~8.0.1",
+    "@mantine/notifications": "~9.9.1",
     "@tanstack/react-table": "^8.21.2",
     "allotment": "^1.20.4",
     "dayjs": "^1.11.13",
